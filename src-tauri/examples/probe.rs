@@ -1,0 +1,377 @@
+//! M0 协议验证 CLI（不涉及 UI）。
+//!
+//! 用法（在项目根目录）：
+//!   cargo run --manifest-path src-tauri/Cargo.toml --example probe -- auth
+//!   cargo run --manifest-path src-tauri/Cargo.toml --example probe -- status <uid>
+//!   cargo run --manifest-path src-tauri/Cargo.toml --example probe -- claim <uid>
+//!
+//! 本文件不写任何 URL / header 名 / 响应字段名——全部来自 `wb::client`。
+//! 输出中的 token 一律打码；凭证只进 Keychain。
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::Value;
+use wb_checkin_lib::store;
+use wb_checkin_lib::wb::client;
+use wb_checkin_lib::wb::model::{
+    AccountMeta, AuthPoll, AuthSession, CheckinStatus, ClaimReport, Profile, StatusReport, mask,
+};
+
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_TIMEOUT: Duration = Duration::from_secs(600);
+
+#[tokio::main]
+async fn main() {
+    if let Err(err) = run().await {
+        eprintln!("错误: {err:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("auth") => {
+            let no_open = args.iter().any(|a| a == "--no-open");
+            let resume_state = args
+                .iter()
+                .position(|a| a == "--state")
+                .and_then(|i| args.get(i + 1))
+                .cloned();
+            let raw = args.iter().any(|a| a == "--raw");
+            cmd_auth(no_open, resume_state, raw).await
+        }
+        Some("status") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe status <uid> [--legacy]"))?;
+            cmd_status(uid, args.iter().any(|a| a == "--legacy")).await
+        }
+        Some("claim") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe claim <uid> [--legacy]"))?;
+            cmd_claim(uid, args.iter().any(|a| a == "--legacy")).await
+        }
+        _ => {
+            print_usage();
+            Ok(())
+        }
+    }
+}
+
+fn print_usage() {
+    println!("M0 协议验证 CLI");
+    println!("  auth [--no-open] [--state <state>] [--raw]");
+    println!("                     申请 state → 浏览器登录 → 轮询 token → 打印 profile");
+    println!("                     --state 用于复用上一次未完成的授权（不重新申请）");
+    println!("                     --raw 额外打印 profile 原始响应（默认只打印摘要，避免 PII）");
+    println!("  status <uid> [--legacy]   查询签到状态，打印 data 全字段");
+    println!("  claim <uid> [--legacy]    领取今日签到积分，打印 data 全字段");
+    println!("  （--legacy 强制使用无 /v2 的旧路径，仅 M0 §10 第 3 项验证用）");
+}
+
+// ---------- auth ----------
+
+async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -> Result<()> {
+    let http = client::http_client()?;
+
+    let session = match resume_state {
+        Some(state) => {
+            println!("[1/4] 复用已有 state: {state}（不重新申请授权）");
+            AuthSession {
+                state,
+                auth_url: String::new(),
+            }
+        }
+        None => {
+            println!("[1/4] 申请授权 state ...");
+            let session = client::begin_auth(&http).await.context("申请 state 失败")?;
+            println!("  state: {}", session.state);
+            println!("  authUrl:");
+            println!("    {}", session.auth_url);
+
+            if no_open {
+                println!("  --no-open：请手动在浏览器打开上面的地址");
+            } else {
+                match std::process::Command::new("open")
+                    .arg(&session.auth_url)
+                    .status()
+                {
+                    Ok(status) if status.success() => println!("  已用默认浏览器打开授权页"),
+                    Ok(status) => println!("  自动打开返回 {status}，请手动复制上面的地址"),
+                    Err(err) => println!("  自动打开失败（{err}），请手动复制上面的地址"),
+                }
+            }
+            session
+        }
+    };
+
+    println!("[2/4] 等待浏览器登录完成（每 2s 轮询，最多 10 分钟）...");
+    let started = std::time::Instant::now();
+    let mut polls = 0u32;
+    let mut last_note = String::new();
+
+    let grant = loop {
+        if started.elapsed() >= POLL_TIMEOUT {
+            bail!("轮询超时（10 分钟），请重新运行 probe auth");
+        }
+        polls += 1;
+        match client::poll_auth(&http, &session.state).await? {
+            AuthPoll::Pending { http_status, code } => {
+                let note = match code {
+                    Some(code) => format!("pending（HTTP {http_status}，code={code}）"),
+                    None => format!("pending（HTTP {http_status}）"),
+                };
+                if note != last_note {
+                    println!("  · {note}  已轮询 {polls} 次");
+                    last_note = note;
+                }
+            }
+            AuthPoll::Grant(grant) => break grant,
+            AuthPoll::Failed {
+                http_status,
+                message,
+            } => {
+                let note = format!("HTTP {http_status}: {message}");
+                if note != last_note {
+                    println!("  · 非预期响应：{note}（继续轮询）");
+                    last_note = note;
+                }
+            }
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    println!(
+        "[3/4] 已拿到 token（access 打码: {}）",
+        mask(&grant.credential.access_token)
+    );
+
+    println!("[4/4] 获取 profile ...");
+    let (profile, raw_profile) =
+        match client::fetch_profile(&http, &grant.credential, Some(&session.state)).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                eprintln!("  ! profile 获取失败：{err:#}");
+                (Profile::default(), Value::Null)
+            }
+        };
+
+    let uid = profile
+        .uid
+        .clone()
+        .or_else(|| grant.uid.clone())
+        .ok_or_else(|| anyhow!("profile 与 token 都没有给出 uid，无法保存；请把上面的输出发我"))?;
+    let nickname = profile
+        .nickname
+        .clone()
+        .or_else(|| grant.nickname.clone())
+        .unwrap_or_default();
+    let domain = profile
+        .domain
+        .clone()
+        .or_else(|| grant.domain.clone())
+        .or_else(|| client::domain_from_auth_url(&session.auth_url))
+        .unwrap_or_default();
+
+    println!(
+        "  profile 摘要: nickname={nickname} domain={} uin={:?} type={:?}",
+        if domain.is_empty() {
+            "（未返回）"
+        } else {
+            domain.as_str()
+        },
+        profile.uin,
+        profile.account_type
+    );
+    if show_raw && !raw_profile.is_null() {
+        println!("  --- profile 原始响应（已打码，保存前；含账号 PII，--raw 才打印）---");
+        println!("{}", pretty(&client::redact(&raw_profile)));
+    }
+
+    let meta = AccountMeta {
+        uid: uid.clone(),
+        nickname: nickname.clone(),
+        domain: domain.clone(),
+        uin: profile.uin.clone(),
+        account_type: profile.account_type.clone(),
+        enterprise_id: profile.enterprise_id.clone(),
+        updated_at: now_ms(),
+    };
+
+    println!(
+        "  将写入 Keychain（service={}，account=workbuddy:{uid}）",
+        store::KEYCHAIN_SERVICE
+    );
+    println!("  若系统弹出 Keychain 授权窗口，请允许。");
+    store::save_credential(&uid, &grant.credential)?;
+    store::upsert_account(&meta)?;
+
+    let cred = &grant.credential;
+    println!();
+    println!("=== 授权成功 ===");
+    println!("uid        : {uid}");
+    println!("nickname   : {nickname}");
+    println!(
+        "domain     : {}",
+        if domain.is_empty() {
+            "（响应未给出；status 将探测 www.workbuddy.cn / www.codebuddy.cn / www.codebuddy.ai）"
+        } else {
+            &domain
+        }
+    );
+    if let Some(uin) = &profile.uin {
+        println!("uin        : {uin}");
+    }
+    if let Some(kind) = &profile.account_type {
+        println!("accountType: {kind}");
+    }
+    println!(
+        "accessToken: {}  （过期时间 {}，约 {} 天）",
+        mask(&cred.access_token),
+        fmt_epoch_ms(cred.token_expires_at),
+        days_left(cred.token_expires_at)
+    );
+    println!(
+        "refreshToken: {}  （过期时间 {}，约 {} 天）",
+        mask(&cred.refresh_token),
+        fmt_epoch_ms(cred.refresh_expires_at),
+        days_left(cred.refresh_expires_at)
+    );
+    println!();
+    println!("下一步：");
+    println!("  probe status {uid}");
+    println!("  probe claim {uid}");
+
+    Ok(())
+}
+
+// ---------- status ----------
+
+async fn cmd_status(uid: &str, legacy: bool) -> Result<()> {
+    let meta = load_meta(uid)?;
+    let credential = store::load_credential(uid).context("读取 Keychain 凭证失败")?;
+    let http = client::http_client()?;
+
+    let report = if legacy {
+        client::status_legacy(&http, &meta, &credential).await
+    } else {
+        client::status(&http, &meta, &credential).await
+    }
+    .context("调用状态接口失败")?;
+
+    println!(
+        "=== status 结果 ===\nHTTP {}  endpoint={}  domain={}  ok={}",
+        report.http_status, report.endpoint, report.domain, report.ok
+    );
+    print_attempts(&report);
+    println!("--- data 全字段（已打码）---");
+    println!("{}", pretty(&client::redact(&report.data)));
+    println!("--- 解析摘要 ---");
+    print_status_summary(&report);
+    Ok(())
+}
+
+fn print_status_summary(report: &StatusReport) {
+    let s: &CheckinStatus = &report.parsed;
+    println!(
+        "active={} checked_in={} streak_days={}",
+        s.active, s.checked_in, s.streak_days
+    );
+    println!(
+        "daily_credit={} today_credit={} total_credits={}",
+        s.daily_credit, s.today_credit, s.total_credits
+    );
+    println!(
+        "activity={:?} theme={:?} window={:?} ~ {:?}",
+        s.activity_name, s.theme_name, s.start_time, s.end_time
+    );
+}
+
+// ---------- claim ----------
+
+async fn cmd_claim(uid: &str, legacy: bool) -> Result<()> {
+    let meta = load_meta(uid)?;
+    let credential = store::load_credential(uid).context("读取 Keychain 凭证失败")?;
+    let http = client::http_client()?;
+
+    let report = if legacy {
+        client::claim_legacy(&http, &meta, &credential).await
+    } else {
+        client::claim(&http, &meta, &credential).await
+    }
+    .context("调用领取接口失败")?;
+
+    println!(
+        "=== claim 结果 ===\nHTTP {}  endpoint={}  domain={}  ok={}",
+        report.http_status, report.endpoint, report.domain, report.ok
+    );
+    print_attempts_claim(&report);
+    print_claim_summary(&report);
+    println!("--- data 全字段（已打码）---");
+    println!("{}", pretty(&client::redact(&report.data)));
+    Ok(())
+}
+
+fn print_claim_summary(report: &ClaimReport) {
+    println!(
+        "success={} already={} credit={}",
+        report.success, report.already, report.credit
+    );
+    println!("message={}", report.message);
+    if report.success {
+        println!("=> 本次领取成功，credit={}", report.credit);
+    } else if report.already {
+        println!("=> 业务判定为「今天已领取过」（不是 HTTP 错误）");
+    } else {
+        println!("=> 领取失败，请看上面的 HTTP / code / msg");
+    }
+}
+
+// ---------- 共用 ----------
+
+fn print_attempts(report: &StatusReport) {
+    println!("--- 尝试过的请求 ---");
+    for a in &report.attempts {
+        println!(
+            "  {:<28} domain={:<18} http={} code={:?} msg={}",
+            a.endpoint, a.domain, a.http_status, a.code, a.message
+        );
+    }
+}
+
+fn print_attempts_claim(report: &ClaimReport) {
+    println!("--- 尝试过的请求 ---");
+    for a in &report.attempts {
+        println!(
+            "  {:<28} domain={:<18} http={} code={:?} msg={}",
+            a.endpoint, a.domain, a.http_status, a.code, a.message
+        );
+    }
+}
+
+fn load_meta(uid: &str) -> Result<AccountMeta> {
+    store::find_account(uid)?
+        .ok_or_else(|| anyhow!("本地没有 uid={uid} 的元数据；请先运行 `probe auth` 完成授权"))
+}
+
+fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn days_left(epoch_ms: i64) -> i64 {
+    ((epoch_ms - now_ms()) / 86_400_000).max(0)
+}
+
+/// 仅用于展示；时间戳本身不是敏感信息。
+fn fmt_epoch_ms(epoch_ms: i64) -> String {
+    format!("{}ms", epoch_ms)
+}
