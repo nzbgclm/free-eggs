@@ -13,8 +13,10 @@
     "windows": [
       {
         "title": "WBCheckin",
-        "width": 800,
-        "height": 600
+        "width": 860,
+        "height": 620,
+        "minWidth": 720,
+        "minHeight": 520
       }
     ],
     "security": {

@@ -1,0 +1,67 @@
+// 前端访问 Rust 命令的唯一入口；不在组件里直接写 invoke 名称。
+
+import { invoke } from "@tauri-apps/api/core";
+
+export type Origin = "browser_auth" | "local_import";
+
+export interface Account {
+  uid: string;
+  nickname: string;
+  uin?: string | null;
+  domain: string;
+  provider: string;
+  enabled: boolean;
+  note?: string | null;
+  origin: Origin;
+  created_at: number;
+  last_refresh_at?: number | null;
+  token_expires_at?: number | null;
+  refresh_expires_at?: number | null;
+}
+
+export interface AccountView extends Account {
+  has_credential: boolean;
+}
+
+export interface StartAuth {
+  state: string;
+  auth_url: string;
+  created_at: number;
+  resumed: boolean;
+  opened: boolean;
+}
+
+export type AuthProgress =
+  | { status: "idle" }
+  | { status: "pending"; http_status: number; code: number | null }
+  | { status: "done"; account: Account }
+  | { status: "expired" }
+  | { status: "failed"; http_status: number; message: string };
+
+export interface CommandError {
+  kind: string;
+  message: string;
+}
+
+export const api = {
+  listAccounts: () => invoke<AccountView[]>("list_accounts"),
+  pendingAuth: () => invoke<StartAuth | null>("pending_auth"),
+  beginAddAccount: (expectedUid: string | null = null) =>
+    invoke<StartAuth>("begin_add_account", { expectedUid }),
+  pollAddAccount: () => invoke<AuthProgress>("poll_add_account"),
+  cancelAddAccount: () => invoke<void>("cancel_add_account"),
+  openPendingAuth: () => invoke<void>("open_pending_auth"),
+  deleteAccount: (uid: string) => invoke<void>("delete_account", { uid }),
+  setAccountEnabled: (uid: string, enabled: boolean) =>
+    invoke<void>("set_account_enabled", { uid, enabled }),
+  setAccountNote: (uid: string, note: string | null) =>
+    invoke<void>("set_account_note", { uid, note }),
+};
+
+export function errorMessage(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err && typeof err === "object" && "message" in err) {
+    return String((err as CommandError).message);
+  }
+  return String(err);
+}

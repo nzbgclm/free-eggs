@@ -15,7 +15,7 @@ use serde_json::Value;
 use wb_checkin_lib::store;
 use wb_checkin_lib::wb::client;
 use wb_checkin_lib::wb::model::{
-    AccountMeta, AuthPoll, AuthSession, CheckinStatus, ClaimReport, Profile, StatusReport, mask,
+    Account, AuthPoll, AuthSession, CheckinStatus, ClaimReport, Origin, Profile, StatusReport, mask,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -190,14 +190,23 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
         println!("{}", pretty(&client::redact(&raw_profile)));
     }
 
-    let meta = AccountMeta {
+    let existing = store::find_account(&uid)?;
+    let account = Account {
         uid: uid.clone(),
         nickname: nickname.clone(),
         domain: domain.clone(),
         uin: profile.uin.clone(),
-        account_type: profile.account_type.clone(),
-        enterprise_id: profile.enterprise_id.clone(),
-        updated_at: now_ms(),
+        provider: "workbuddy".to_string(),
+        enabled: existing.as_ref().map(|a| a.enabled).unwrap_or(true),
+        note: existing.as_ref().and_then(|a| a.note.clone()),
+        origin: Origin::BrowserAuth,
+        created_at: existing
+            .as_ref()
+            .map(|a| a.created_at)
+            .unwrap_or_else(now_ms),
+        last_refresh_at: Some(now_ms()),
+        token_expires_at: Some(grant.credential.token_expires_at),
+        refresh_expires_at: Some(grant.credential.refresh_expires_at),
     };
 
     println!(
@@ -206,7 +215,7 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
     );
     println!("  若系统弹出 Keychain 授权窗口，请允许。");
     store::save_credential(&uid, &grant.credential)?;
-    store::upsert_account(&meta)?;
+    store::upsert_account(account)?;
 
     let cred = &grant.credential;
     println!();
@@ -250,7 +259,8 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
 // ---------- status ----------
 
 async fn cmd_status(uid: &str, legacy: bool) -> Result<()> {
-    let meta = load_meta(uid)?;
+    let account = load_account(uid)?;
+    let meta = account.to_meta();
     let credential = store::load_credential(uid).context("读取 Keychain 凭证失败")?;
     let http = client::http_client()?;
 
@@ -292,7 +302,8 @@ fn print_status_summary(report: &StatusReport) {
 // ---------- claim ----------
 
 async fn cmd_claim(uid: &str, legacy: bool) -> Result<()> {
-    let meta = load_meta(uid)?;
+    let account = load_account(uid)?;
+    let meta = account.to_meta();
     let credential = store::load_credential(uid).context("读取 Keychain 凭证失败")?;
     let http = client::http_client()?;
 
@@ -351,7 +362,7 @@ fn print_attempts_claim(report: &ClaimReport) {
     }
 }
 
-fn load_meta(uid: &str) -> Result<AccountMeta> {
+fn load_account(uid: &str) -> Result<Account> {
     store::find_account(uid)?
         .ok_or_else(|| anyhow!("本地没有 uid={uid} 的元数据；请先运行 `probe auth` 完成授权"))
 }

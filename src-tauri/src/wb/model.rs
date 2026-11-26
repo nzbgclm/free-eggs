@@ -39,8 +39,8 @@ impl std::fmt::Debug for Credential {
     }
 }
 
-/// 账号元数据（不含 token）。M0 阶段写在 `.local/probe-accounts.json`，
-/// M1 会迁移到正式 `accounts.json` 并补全 02 文档 §3 的字段。
+/// 账号元数据（不含 token）。M0 阶段的最小结构，`wb::client` 只依赖
+/// `uid` 与 `domain`，M1 起的正式模型见 [`Account`]。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccountMeta {
     pub uid: String,
@@ -144,4 +144,105 @@ pub struct ClaimReport {
     pub message: String,
     pub data: Value,
     pub attempts: Vec<Attempt>,
+}
+
+/// 账号来源。v1 只用浏览器授权；`LocalImport` 是 v2 预留。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    BrowserAuth,
+    LocalImport,
+}
+
+/// 正式账号模型（02 文档 §3.1，落在 `accounts.json`，**不含 token**）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Account {
+    pub uid: String,
+    #[serde(default)]
+    pub nickname: String,
+    #[serde(default)]
+    pub uin: Option<String>,
+    pub domain: String,
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+    pub origin: Origin,
+    /// Unix 毫秒
+    #[serde(default)]
+    pub created_at: i64,
+    /// Unix 毫秒
+    #[serde(default)]
+    pub last_refresh_at: Option<i64>,
+    /// Unix 毫秒
+    #[serde(default)]
+    pub token_expires_at: Option<i64>,
+    /// Unix 毫秒
+    #[serde(default)]
+    pub refresh_expires_at: Option<i64>,
+}
+
+fn default_provider() -> String {
+    "workbuddy".to_string()
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+impl Account {
+    /// 网络层只关心 uid / domain；转换时丢弃与协议无关的字段。
+    pub fn to_meta(&self) -> AccountMeta {
+        AccountMeta {
+            uid: self.uid.clone(),
+            nickname: self.nickname.clone(),
+            domain: self.domain.clone(),
+            uin: self.uin.clone(),
+            account_type: None,
+            enterprise_id: None,
+            updated_at: self.last_refresh_at.unwrap_or(self.created_at),
+        }
+    }
+}
+
+/// 给前端的账号视图：元数据 + 是否已有 Keychain 凭证（不读 Keychain，只看过期时间是否已记录）。
+#[derive(Clone, Debug, Serialize)]
+pub struct AccountView {
+    #[serde(flatten)]
+    pub account: Account,
+    pub has_credential: bool,
+}
+
+/// 一次进行中的授权（持久化到 `auth_pending.json`，不含 token）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingAuth {
+    pub state: String,
+    pub auth_url: String,
+    /// Unix 毫秒
+    pub created_at: i64,
+}
+
+/// 前端发起授权后拿到的信息。
+#[derive(Clone, Debug, Serialize)]
+pub struct StartAuth {
+    pub state: String,
+    pub auth_url: String,
+    pub created_at: i64,
+    /// 复用了重启前未完成的会话
+    pub resumed: bool,
+    /// 后端是否成功唤起默认浏览器（失败时前端仍可展示链接）
+    pub opened: bool,
+}
+
+/// 单次轮询的结果。
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AuthProgress {
+    Idle,
+    Pending { http_status: u16, code: Option<i64> },
+    Done { account: Account },
+    Expired,
+    Failed { http_status: u16, message: String },
 }
