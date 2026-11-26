@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import {
   api,
   errorKind,
@@ -22,8 +22,10 @@ const expectedUid = ref<string | null>(null);
 const statuses = reactive<Record<string, CheckinState>>({});
 const claiming = reactive(new Set<string>());
 let toastTimer: number | undefined;
+let lastFocus = Date.now();
 
 onMounted(async () => {
+  window.addEventListener("focus", onWindowFocus);
   await refresh(true);
   try {
     const pending = await api.pendingAuth();
@@ -36,6 +38,22 @@ onMounted(async () => {
     error.value = errorMessage(err);
   }
 });
+
+onBeforeUnmount(() => {
+  window.removeEventListener("focus", onWindowFocus);
+});
+
+/// 从浏览器/别的 App 切回来时刷新一遍，外部签到过也能及时反映。
+async function onWindowFocus() {
+  const now = Date.now();
+  if (now - lastFocus < 1500) return;
+  lastFocus = now;
+  await refresh();
+  const uids = accounts.value
+    .filter((account) => account.enabled && account.has_credential)
+    .map((account) => account.uid);
+  if (uids.length > 0) void loadStatuses(uids);
+}
 
 async function refresh(initial = false) {
   if (initial) loading.value = true;
