@@ -164,7 +164,7 @@ function expiryClass(account: AccountView) {
     <header class="bar">
       <div>
         <h1>账号</h1>
-        <p>{{ props.accounts.length }} 个账号 · 凭证只存放在系统钥匙串</p>
+        <p>{{ props.accounts.length }} 个账号 · 凭证只保存在本机（0600 文件）</p>
       </div>
       <button class="primary" @click="emit('add')">
         <span class="plus">+</span> 添加账号

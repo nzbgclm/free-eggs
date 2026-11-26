@@ -30,14 +30,12 @@ impl CommandError {
 impl From<anyhow::Error> for CommandError {
     fn from(err: anyhow::Error) -> Self {
         let message = format!("{err:#}");
-        let kind = if message.contains("Keychain") {
-            "keychain"
-        } else if message.contains("HTTP") || message.contains("GET ") || message.contains("POST ")
-        {
-            "network"
-        } else {
-            "error"
-        };
+        let kind =
+            if message.contains("HTTP") || message.contains("GET ") || message.contains("POST ") {
+                "network"
+            } else {
+                "error"
+            };
         CommandError::new(kind, message)
     }
 }
@@ -121,7 +119,7 @@ pub fn open_pending_auth(
 
 #[tauri::command]
 pub fn delete_account(uid: String) -> Result<(), CommandError> {
-    // 先删 Keychain：删不掉就保留账号，让用户重试，不留「无主 token」。
+    // 先删本地凭证：删不掉就保留账号，让用户重试，不留「无主 token」。
     store::delete_credential(&uid)?;
     if !store::remove_account(&uid)? {
         return Err(not_found("账号不存在"));
@@ -191,7 +189,8 @@ fn load_checked_account(
     if !account.enabled {
         return Err(CommandError::new("disabled", "账号已停用"));
     }
-    let credential = store::load_credential(uid)?;
+    let credential = store::load_credential(uid)
+        .map_err(|_| CommandError::new("auth_expired", "本地没有这个账号的凭证，请重新授权"))?;
     if credential.token_expires_at <= auth::now_ms() {
         return Err(CommandError::new("auth_expired", "授权已过期，请重新授权"));
     }

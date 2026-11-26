@@ -1,5 +1,5 @@
 //! 浏览器授权流程（F2）：申请 state → 用户登录 → 轮询 token → 取 profile →
-//! 写 Keychain + upsert 账号。
+//! 写本机凭证文件 + upsert 账号。
 //!
 //! 未完成的会话持久化在 `auth_pending.json`，App 重启后可以继续轮询。
 //! 任何返回值都不包含 token 原文。
@@ -232,7 +232,7 @@ async fn finish(
         refresh_expires_at: Some(grant.credential.refresh_expires_at),
     };
 
-    // 顺序很重要：凭证先落 Keychain，失败就整次授权失败，不留半套账号。
+    // 顺序很重要：凭证先落本机文件，失败就整次授权失败，不留半套账号。
     store::save_credential(&uid, &grant.credential)?;
     store::upsert_account(account.clone())?;
     manager.clear();

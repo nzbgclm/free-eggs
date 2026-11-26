@@ -17,7 +17,7 @@ pub fn mask(secret: &str) -> String {
     format!("{head}…{tail}")
 }
 
-/// Keychain 里存的凭证。**不要** derive `Debug`。
+/// 本机凭证文件里存的凭证。**不要** derive `Debug`。
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Credential {
     pub access_token: String,
@@ -207,7 +207,7 @@ impl Account {
     }
 }
 
-/// 给前端的账号视图：元数据 + 是否已有 Keychain 凭证（不读 Keychain，只看过期时间是否已记录）。
+/// 给前端的账号视图：元数据 + 是否已有凭证（看过期时间是否已记录）。
 #[derive(Clone, Debug, Serialize)]
 pub struct AccountView {
     #[serde(flatten)]

@@ -184,7 +184,7 @@ async function remove(account: AccountView) {
     await api.deleteAccount(account.uid);
     delete statuses[account.uid];
     await refresh();
-    flash("已删除，Keychain 凭证同时清除");
+    flash("已删除，本地凭证同时清除");
   } catch (err) {
     error.value = errorMessage(err);
   }

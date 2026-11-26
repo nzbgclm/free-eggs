@@ -1,11 +1,12 @@
 //! 本地持久化：
 //! - 账号元数据 → `~/Library/Application Support/app.wbcheckin/accounts.json`（**不含 token**）
 //! - 授权中间态 → 同目录 `auth_pending.json`（state / authUrl / 时间，不含 token）
-//! - 凭证 → macOS Keychain（service `app.wbcheckin.credentials`，account `workbuddy:<uid>`）
+//! - 凭证 → 同目录 `credentials.json`（本机 0600；按 uid 存 map，**不进日志/不打印**）
 //!
 //! 所有写文件都是「同目录临时文件 + rename + 0600」，避免半截 JSON。
 //! v1 单进程，账号文件用一把进程内互斥锁串行化读改写。
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -18,8 +19,11 @@ use serde::Serialize;
 
 use crate::wb::model::{Account, AccountMeta, Credential, Origin, PendingAuth};
 
-pub const KEYCHAIN_SERVICE: &str = "app.wbcheckin.credentials";
-const KEYCHAIN_ACCOUNT_PREFIX: &str = "workbuddy:";
+/// 旧版 Keychain 服务名；只在一次性迁移时读取。
+const LEGACY_KEYCHAIN_SERVICE: &str = "app.wbcheckin.credentials";
+const LEGACY_KEYCHAIN_PREFIX: &str = "workbuddy:";
+
+pub const CREDENTIALS_FILE: &str = "credentials.json";
 
 /// 与 `tauri.conf.json` 的 identifier 保持一致。
 const APP_IDENTIFIER: &str = "app.wbcheckin";
@@ -27,6 +31,7 @@ const APP_IDENTIFIER: &str = "app.wbcheckin";
 const DATA_DIR_ENV: &str = "WBCHECKIN_DATA_DIR";
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
+static CRED_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock() -> MutexGuard<'static, ()> {
     // 单进程内只有短临界区；即使前面有 panic 中毒，也继续用（数据要么完整要么未写）。
@@ -35,32 +40,120 @@ fn lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-// ---------- Keychain ----------
+// ---------- 凭证（本机文件） ----------
 
-fn keychain_entry(uid: &str) -> Result<Entry> {
-    Entry::new(KEYCHAIN_SERVICE, &format!("{KEYCHAIN_ACCOUNT_PREFIX}{uid}"))
-        .map_err(|e| anyhow!("Keychain 初始化失败: {e}"))
+type CredentialMap = BTreeMap<String, Credential>;
+
+fn cred_lock() -> MutexGuard<'static, ()> {
+    CRED_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub fn credentials_path() -> PathBuf {
+    data_dir().join(CREDENTIALS_FILE)
+}
+
+fn read_credentials() -> Result<CredentialMap> {
+    Ok(read_json(&credentials_path())?.unwrap_or_default())
+}
+
+fn write_credentials(map: &CredentialMap) -> Result<()> {
+    write_private_json(&credentials_path(), map)
 }
 
 pub fn save_credential(uid: &str, credential: &Credential) -> Result<()> {
-    let payload = serde_json::to_string(credential).context("序列化凭证失败")?;
-    keychain_entry(uid)?
-        .set_password(&payload)
-        .map_err(|e| anyhow!("Keychain 写入失败: {e}"))
+    let _guard = cred_lock();
+    let mut map = read_credentials()?;
+    map.insert(uid.to_string(), credential.clone());
+    write_credentials(&map)
 }
 
 pub fn load_credential(uid: &str) -> Result<Credential> {
-    let payload = keychain_entry(uid)?
+    let _guard = cred_lock();
+    read_credentials()?
+        .get(uid)
+        .cloned()
+        .ok_or_else(|| anyhow!("本地没有 uid={uid} 的凭证，请重新授权"))
+}
+
+pub fn delete_credential(uid: &str) -> Result<()> {
+    let _guard = cred_lock();
+    let mut map = read_credentials()?;
+    if map.remove(uid).is_some() {
+        write_credentials(&map)?;
+    }
+    Ok(())
+}
+
+// ---------- 旧版 Keychain 一次性迁移 ----------
+
+fn legacy_entry(uid: &str) -> Result<Entry> {
+    Entry::new(
+        LEGACY_KEYCHAIN_SERVICE,
+        &format!("{LEGACY_KEYCHAIN_PREFIX}{uid}"),
+    )
+    .map_err(|e| anyhow!("Keychain 初始化失败: {e}"))
+}
+
+fn legacy_load(uid: &str) -> Result<Credential> {
+    let payload = legacy_entry(uid)?
         .get_password()
         .map_err(|e| anyhow!("Keychain 读取失败: {e}"))?;
     serde_json::from_str(&payload).context("Keychain 中的凭证格式不正确")
 }
 
-pub fn delete_credential(uid: &str) -> Result<()> {
-    match keychain_entry(uid)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(anyhow!("Keychain 删除失败: {e}")),
+fn legacy_delete(uid: &str) {
+    if let Ok(entry) = legacy_entry(uid) {
+        let _ = entry.delete_credential();
     }
+}
+
+/// 首次启动时把旧版 Keychain 里的凭证搬到本机文件；之后完全不再碰 Keychain。
+/// 迁移失败（用户拒绝授权 / 无 Keychain）也会写一个空文件，避免反复弹窗。
+fn migrate_legacy_credentials() -> Result<()> {
+    if credentials_path().exists() {
+        return Ok(());
+    }
+    let uids = account_uids_for_migration();
+    let mut map = CredentialMap::new();
+    for uid in uids {
+        if let Ok(credential) = legacy_load(&uid) {
+            map.insert(uid.clone(), credential);
+            legacy_delete(&uid);
+        }
+    }
+    let _guard = cred_lock();
+    write_credentials(&map)
+}
+
+fn account_uids_for_migration() -> Vec<String> {
+    if let Ok(Some(accounts)) = read_json::<Vec<Account>>(&accounts_path()) {
+        return accounts.into_iter().map(|account| account.uid).collect();
+    }
+    match fs::read_to_string(probe_accounts_path()) {
+        Ok(text) => serde_json::from_str::<Vec<serde_json::Value>>(&text)
+            .map(|values| {
+                values
+                    .into_iter()
+                    .filter_map(|value| {
+                        value
+                            .get("uid")
+                            .and_then(|uid| uid.as_str())
+                            .map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn probe_accounts_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(".local")
+        .join("probe-accounts.json")
 }
 
 // ---------- 路径 ----------
@@ -129,6 +222,8 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 // ---------- accounts.json ----------
 
 pub fn load_accounts() -> Result<Vec<Account>> {
+    // 顺序：先把旧 Keychain 凭证迁到本机文件，M0 账号迁移才能读到过期时间。
+    migrate_legacy_credentials()?;
     migrate_probe_accounts()?;
     Ok(read_json::<Vec<Account>>(&accounts_path())?.unwrap_or_default())
 }
@@ -193,17 +288,13 @@ pub fn set_account_note(uid: &str, note: Option<String>) -> Result<bool> {
 }
 
 /// M0 阶段账号存在项目内 `.local/probe-accounts.json`。首次启动时一次性
-/// 迁移到正式位置；把已存在于 Keychain 的过期时间也补上（读不到就留空）。
+/// 迁移到正式位置；把本机凭证文件里的过期时间也补上（读不到就留空）。
 fn migrate_probe_accounts() -> Result<()> {
     let target = accounts_path();
     if target.exists() {
         return Ok(());
     }
-    let probe = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join(".local")
-        .join("probe-accounts.json");
-    let Ok(text) = fs::read_to_string(&probe) else {
+    let Ok(text) = fs::read_to_string(probe_accounts_path()) else {
         return Ok(());
     };
     let Ok(metas) = serde_json::from_str::<Vec<AccountMeta>>(&text) else {

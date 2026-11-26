@@ -6,7 +6,7 @@
 //!   cargo run --manifest-path src-tauri/Cargo.toml --example probe -- claim <uid>
 //!
 //! 本文件不写任何 URL / header 名 / 响应字段名——全部来自 `wb::client`。
-//! 输出中的 token 一律打码；凭证只进 Keychain。
+//! 输出中的 token 一律打码；凭证只写本机 0600 文件。
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -210,10 +210,9 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
     };
 
     println!(
-        "  将写入 Keychain（service={}，account=workbuddy:{uid}）",
-        store::KEYCHAIN_SERVICE
+        "  将写入本机凭证文件（{}）",
+        store::credentials_path().display()
     );
-    println!("  若系统弹出 Keychain 授权窗口，请允许。");
     store::save_credential(&uid, &grant.credential)?;
     store::upsert_account(account)?;
 
@@ -261,7 +260,7 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
 async fn cmd_status(uid: &str, legacy: bool) -> Result<()> {
     let account = load_account(uid)?;
     let meta = account.to_meta();
-    let credential = store::load_credential(uid).context("读取 Keychain 凭证失败")?;
+    let credential = store::load_credential(uid).context("读取本机凭证失败")?;
     let http = client::http_client()?;
 
     let report = if legacy {
@@ -304,7 +303,7 @@ fn print_status_summary(report: &StatusReport) {
 async fn cmd_claim(uid: &str, legacy: bool) -> Result<()> {
     let account = load_account(uid)?;
     let meta = account.to_meta();
-    let credential = store::load_credential(uid).context("读取 Keychain 凭证失败")?;
+    let credential = store::load_credential(uid).context("读取本机凭证失败")?;
     let http = client::http_client()?;
 
     let report = if legacy {

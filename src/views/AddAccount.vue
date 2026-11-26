@@ -195,7 +195,7 @@ async function close() {
       <header class="head">
         <div>
           <h2 id="add-title">{{ resumed ? "继续授权" : "添加账号" }}</h2>
-          <p class="sub">通过浏览器登录，凭证只写入系统钥匙串</p>
+          <p class="sub">通过浏览器登录，凭证只保存在本机</p>
         </div>
         <button class="icon" title="关闭" @click="close">✕</button>
       </header>
