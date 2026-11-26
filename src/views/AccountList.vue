@@ -1,15 +1,79 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import type { AccountView } from "../api";
+import type { AccountView, CheckinState, CheckinView } from "../api";
 
-const props = defineProps<{ accounts: AccountView[] }>();
+const props = defineProps<{
+  accounts: AccountView[];
+  statuses: Record<string, CheckinState>;
+  claiming: Set<string>;
+}>();
 const emit = defineEmits<{
   (e: "add"): void;
   (e: "reauth", uid: string): void;
   (e: "toggle", account: AccountView): void;
   (e: "remove", account: AccountView): void;
   (e: "note", uid: string, note: string | null): void;
+  (e: "claim", account: AccountView): void;
+  (e: "refresh-status", uid: string): void;
 }>();
+
+function statusOf(uid: string): CheckinState {
+  return props.statuses[uid] ?? { state: "loading" };
+}
+
+function readyView(uid: string): CheckinView | null {
+  const status = statusOf(uid);
+  return status.state === "ready" ? status.view : null;
+}
+
+function statusMessage(uid: string): string {
+  const status = statusOf(uid);
+  return status.state === "auth" || status.state === "error" ? status.message : "";
+}
+
+function statusLabel(uid: string): string {
+  const view = readyView(uid);
+  if (!view) return "";
+  if (view.checkedIn) return "今日已签到";
+  if (!view.active) return "活动未开放";
+  return "今日未签到";
+}
+
+function statusClass(uid: string): string {
+  const view = readyView(uid);
+  if (!view) return "";
+  if (view.checkedIn) return "done";
+  if (!view.active) return "idle";
+  return "open";
+}
+
+function statusMeta(uid: string): string {
+  const view = readyView(uid);
+  if (!view) return "";
+  if (view.checkedIn) {
+    const today = view.todayCredit > 0 ? ` · 今日 +${view.todayCredit}` : "";
+    return `连续 ${view.streakDays} 天 · 累计 ${view.totalCredits} 分${today}`;
+  }
+  if (!view.active) {
+    return `活动时间 ${view.startTime} ~ ${view.endTime}`;
+  }
+  return `连续 ${view.streakDays} 天 · 累计 ${view.totalCredits} 分 · 今日可得 +${view.dailyCredit}`;
+}
+
+function claimLabel(uid: string): string {
+  const view = readyView(uid);
+  if (!view) return "立即签到";
+  if (view.checkedIn) return "已签到";
+  if (!view.active) return "未开放";
+  if (props.claiming.has(uid)) return "签到中…";
+  return "立即签到";
+}
+
+function claimDisabled(uid: string): boolean {
+  const view = readyView(uid);
+  if (!view || view.checkedIn || !view.active) return true;
+  return props.claiming.has(uid);
+}
 
 const editingUid = ref<string | null>(null);
 const draft = ref("");
@@ -158,6 +222,38 @@ function expiryClass(account: AccountView) {
             <button v-else class="note" title="点击编辑备注" @click="startEdit(account)">
               {{ account.note || "＋ 添加备注" }}
             </button>
+          </div>
+
+          <div class="checkin">
+          <template v-if="statusOf(account.uid).state === 'loading'">
+            <span class="pulse" aria-hidden="true"></span>
+            <span class="status-text">查询今日状态…</span>
+          </template>
+          <template v-else-if="statusOf(account.uid).state === 'disabled'">
+            <span class="badge off">已停用</span>
+          </template>
+          <template v-else-if="statusOf(account.uid).state === 'auth'">
+            <span class="badge auth">授权失效</span>
+            <span class="status-text">{{ statusMessage(account.uid) }}</span>
+          </template>
+          <template v-else-if="statusOf(account.uid).state === 'error'">
+            <span class="badge err">状态获取失败</span>
+            <span class="status-text">{{ statusMessage(account.uid) }}</span>
+            <button class="mini" @click="emit('refresh-status', account.uid)">重试</button>
+          </template>
+          <template v-else-if="readyView(account.uid)">
+            <span class="badge" :class="statusClass(account.uid)">
+              {{ statusLabel(account.uid) }}
+            </span>
+            <span class="status-text">{{ statusMeta(account.uid) }}</span>
+            <button
+              class="claim"
+              :disabled="claimDisabled(account.uid)"
+              @click="emit('claim', account)"
+            >
+              {{ claimLabel(account.uid) }}
+            </button>
+          </template>
           </div>
         </div>
 
@@ -418,5 +514,117 @@ h1 {
   color: #d0454c;
   border-color: rgba(208, 69, 76, 0.28);
   background: rgba(208, 69, 76, 0.06);
+}
+.checkin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  min-height: 24px;
+}
+
+.badge {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--muted);
+  user-select: none;
+}
+
+.badge.open {
+  color: #1f7a48;
+  background: rgba(39, 166, 95, 0.12);
+  border-color: rgba(39, 166, 95, 0.3);
+}
+
+.badge.done {
+  color: var(--accent);
+  background: rgba(47, 111, 237, 0.12);
+  border-color: rgba(47, 111, 237, 0.3);
+}
+
+.badge.idle {
+  color: #9a6a16;
+  background: rgba(196, 138, 32, 0.12);
+  border-color: rgba(196, 138, 32, 0.3);
+}
+
+.badge.auth,
+.badge.err {
+  color: #c0393f;
+  background: rgba(208, 69, 76, 0.1);
+  border-color: rgba(208, 69, 76, 0.26);
+}
+
+.badge.off {
+  color: var(--muted);
+}
+
+.status-text {
+  font-size: 11.5px;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claim {
+  margin-left: auto;
+  flex: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--accent);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.claim:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.claim:disabled {
+  cursor: default;
+  color: var(--muted);
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.mini {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.mini:hover {
+  background: var(--soft);
+}
+
+.pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
 }
 </style>

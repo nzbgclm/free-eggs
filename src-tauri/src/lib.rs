@@ -18,6 +18,8 @@ pub fn run() {
             commands::delete_account,
             commands::set_account_enabled,
             commands::set_account_note,
+            commands::checkin_status,
+            commands::claim_checkin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

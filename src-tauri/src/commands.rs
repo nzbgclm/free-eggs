@@ -8,6 +8,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::store;
 use crate::wb::auth::{self, AuthManager};
+use crate::wb::client;
 use crate::wb::model::{AccountView, AuthProgress, StartAuth};
 
 /// 统一错误结构，前端按 `kind` 分类展示。
@@ -143,4 +144,122 @@ pub fn set_account_note(uid: String, note: Option<String>) -> Result<(), Command
         return Err(not_found("账号不存在"));
     }
     Ok(())
+}
+
+// ---------- 签到状态 / 领取 ----------
+
+/// 状态查询结果（UI 视图；协议字段映射在 client 层完成）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckinView {
+    pub active: bool,
+    pub checked_in: bool,
+    pub streak_days: i64,
+    pub daily_credit: i64,
+    pub today_credit: i64,
+    pub total_credits: i64,
+    pub activity_name: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub http_status: u16,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimOutcome {
+    Success,
+    Already,
+    Inactive,
+    AuthExpired,
+    RateLimited,
+    Failed,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimResult {
+    pub outcome: ClaimOutcome,
+    pub credit: i64,
+    pub message: String,
+    pub http_status: u16,
+}
+
+fn load_checked_account(
+    uid: &str,
+) -> Result<(crate::wb::model::Account, crate::wb::model::Credential), CommandError> {
+    let account = store::find_account(uid)?.ok_or_else(|| not_found("本地没有这个账号"))?;
+    if !account.enabled {
+        return Err(CommandError::new("disabled", "账号已停用"));
+    }
+    let credential = store::load_credential(uid)?;
+    if credential.token_expires_at <= auth::now_ms() {
+        return Err(CommandError::new("auth_expired", "授权已过期，请重新授权"));
+    }
+    Ok((account, credential))
+}
+
+#[tauri::command]
+pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
+    let (account, credential) = load_checked_account(&uid)?;
+    let http = client::http_client()?;
+    let report = client::status(&http, &account.to_meta(), &credential).await?;
+    if report.http_status == 401 {
+        return Err(CommandError::new("auth_expired", "授权已失效，请重新授权"));
+    }
+    if !report.ok {
+        let message = report
+            .attempts
+            .last()
+            .map(|attempt| attempt.message.clone())
+            .unwrap_or_else(|| "签到状态查询失败".to_string());
+        return Err(CommandError::new("biz", message));
+    }
+    let parsed = report.parsed;
+    Ok(CheckinView {
+        active: parsed.active,
+        checked_in: parsed.checked_in,
+        streak_days: parsed.streak_days,
+        daily_credit: parsed.daily_credit,
+        today_credit: parsed.today_credit,
+        total_credits: parsed.total_credits,
+        activity_name: parsed.activity_name,
+        start_time: parsed.start_time,
+        end_time: parsed.end_time,
+        http_status: report.http_status,
+    })
+}
+
+#[tauri::command]
+pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
+    let (account, credential) = load_checked_account(&uid)?;
+    let http = client::http_client()?;
+    let report = client::claim(&http, &account.to_meta(), &credential).await?;
+
+    let outcome = if report.success {
+        ClaimOutcome::Success
+    } else if report.already {
+        ClaimOutcome::Already
+    } else if report.http_status == 401 {
+        ClaimOutcome::AuthExpired
+    } else if report.http_status == 429 {
+        ClaimOutcome::RateLimited
+    } else {
+        ClaimOutcome::Failed
+    };
+    let message = if !report.message.is_empty() {
+        report.message.clone()
+    } else {
+        report
+            .attempts
+            .last()
+            .map(|attempt| attempt.message.clone())
+            .unwrap_or_default()
+    };
+
+    Ok(ClaimResult {
+        outcome,
+        credit: report.credit,
+        message,
+        http_status: report.http_status,
+    })
 }

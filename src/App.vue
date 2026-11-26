@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, reactive, ref } from "vue";
 import {
   api,
+  errorKind,
   errorMessage,
   type Account,
   type AccountView,
+  type CheckinState,
   type StartAuth,
 } from "./api";
 import AccountList from "./views/AccountList.vue";
@@ -17,6 +19,8 @@ const toast = ref("");
 const showAdd = ref(false);
 const initialAuth = ref<StartAuth | null>(null);
 const expectedUid = ref<string | null>(null);
+const statuses = reactive<Record<string, CheckinState>>({});
+const claiming = reactive(new Set<string>());
 let toastTimer: number | undefined;
 
 onMounted(async () => {
@@ -38,10 +42,83 @@ async function refresh(initial = false) {
   try {
     accounts.value = await api.listAccounts();
     error.value = "";
+    primeStatuses();
   } catch (err) {
     error.value = errorMessage(err);
   } finally {
     loading.value = false;
+  }
+}
+
+/// 只补查还没有状态的账号；编辑备注、增删之后不会重复打接口。
+function primeStatuses() {
+  const pending: string[] = [];
+  for (const account of accounts.value) {
+    if (!account.enabled) {
+      statuses[account.uid] = { state: "disabled" };
+      continue;
+    }
+    if (
+      !account.has_credential ||
+      (account.token_expires_at && account.token_expires_at < Date.now())
+    ) {
+      statuses[account.uid] = {
+        state: "auth",
+        message: "授权已过期，请重新授权",
+      };
+      continue;
+    }
+    const current = statuses[account.uid];
+    if (!current || current.state === "disabled") pending.push(account.uid);
+  }
+  if (pending.length > 0) void loadStatuses(pending);
+}
+
+async function loadStatuses(uids: string[]) {
+  const queue = [...uids];
+  const worker = async () => {
+    while (queue.length > 0) {
+      const uid = queue.shift();
+      if (uid) await loadStatus(uid);
+    }
+  };
+  const size = Math.min(3, queue.length);
+  await Promise.all(Array.from({ length: size }, worker));
+}
+
+async function loadStatus(uid: string) {
+  statuses[uid] = { state: "loading" };
+  try {
+    statuses[uid] = { state: "ready", view: await api.checkinStatus(uid) };
+  } catch (err) {
+    const message = errorMessage(err);
+    statuses[uid] = errorKind(err) === "auth_expired"
+      ? { state: "auth", message }
+      : { state: "error", message };
+  }
+}
+
+async function claim(account: AccountView) {
+  if (claiming.has(account.uid)) return;
+  claiming.add(account.uid);
+  try {
+    const result = await api.claimCheckin(account.uid);
+    if (result.outcome === "success") {
+      flash(`签到成功，+${result.credit} 积分`);
+    } else if (result.outcome === "already") {
+      flash("今天已经签过到了");
+    } else if (result.outcome === "inactive") {
+      flash("活动未开放，暂时不能签到");
+    } else if (result.outcome === "auth_expired") {
+      error.value = result.message || "授权已失效，请重新授权";
+    } else {
+      error.value = result.message || "签到失败，请稍后再试";
+    }
+  } catch (err) {
+    error.value = errorMessage(err);
+  } finally {
+    claiming.delete(account.uid);
+    await loadStatus(account.uid);
   }
 }
 
@@ -69,6 +146,7 @@ async function onAdded(account: Account, resumed: boolean) {
   showAdd.value = false;
   initialAuth.value = null;
   expectedUid.value = null;
+  delete statuses[account.uid];
   await refresh();
   flash(resumed ? "授权已刷新" : `已添加 ${account.nickname || "账号"}`);
 }
@@ -86,6 +164,7 @@ async function toggle(account: AccountView) {
 async function remove(account: AccountView) {
   try {
     await api.deleteAccount(account.uid);
+    delete statuses[account.uid];
     await refresh();
     flash("已删除，Keychain 凭证同时清除");
   } catch (err) {
@@ -126,6 +205,10 @@ async function saveNote(uid: string, note: string | null) {
         @toggle="toggle"
         @remove="remove"
         @note="saveNote"
+        :statuses="statuses"
+        :claiming="claiming"
+        @claim="claim"
+        @refresh-status="loadStatus"
       />
     </main>
 

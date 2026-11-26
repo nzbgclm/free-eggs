@@ -43,6 +43,41 @@ export interface CommandError {
   message: string;
 }
 
+export interface CheckinView {
+  active: boolean;
+  checkedIn: boolean;
+  streakDays: number;
+  dailyCredit: number;
+  todayCredit: number;
+  totalCredits: number;
+  activityName: string;
+  startTime: string;
+  endTime: string;
+  httpStatus: number;
+}
+
+export type ClaimOutcome =
+  | "success"
+  | "already"
+  | "inactive"
+  | "auth_expired"
+  | "rate_limited"
+  | "failed";
+
+export interface ClaimResult {
+  outcome: ClaimOutcome;
+  credit: number;
+  message: string;
+  httpStatus: number;
+}
+
+export type CheckinState =
+  | { state: "disabled" }
+  | { state: "loading" }
+  | { state: "ready"; view: CheckinView }
+  | { state: "auth"; message: string }
+  | { state: "error"; message: string };
+
 export const api = {
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
   pendingAuth: () => invoke<StartAuth | null>("pending_auth"),
@@ -56,7 +91,16 @@ export const api = {
     invoke<void>("set_account_enabled", { uid, enabled }),
   setAccountNote: (uid: string, note: string | null) =>
     invoke<void>("set_account_note", { uid, note }),
+  checkinStatus: (uid: string) => invoke<CheckinView>("checkin_status", { uid }),
+  claimCheckin: (uid: string) => invoke<ClaimResult>("claim_checkin", { uid }),
 };
+
+export function errorKind(err: unknown): string {
+  if (err && typeof err === "object" && "kind" in err) {
+    return String((err as CommandError).kind);
+  }
+  return "error";
+}
 
 export function errorMessage(err: unknown): string {
   if (typeof err === "string") return err;
