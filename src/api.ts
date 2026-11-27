@@ -71,6 +71,30 @@ export interface ClaimResult {
   httpStatus: number;
 }
 
+export interface ScheduleStatus {
+  installed: boolean;
+  plistPath: string;
+  program: string;
+  triggers: string[];
+}
+
+export interface SignLogEntry {
+  provider: string;
+  uid: string;
+  nickname: string;
+  outcome:
+    | "success"
+    | "already"
+    | "inactive"
+    | "auth_expired"
+    | "rate_limited"
+    | "network_error"
+    | "failed";
+  credit: number;
+  message: string;
+  at: number;
+}
+
 export type CheckinState =
   | { state: "disabled" }
   | { state: "loading" }
@@ -98,6 +122,10 @@ export const api = {
     invoke<void>("set_account_note", { uid, note }),
   checkinStatus: (uid: string) => invoke<CheckinView>("checkin_status", { uid }),
   claimCheckin: (uid: string) => invoke<ClaimResult>("claim_checkin", { uid }),
+  scheduleStatus: () => invoke<ScheduleStatus>("schedule_status"),
+  installSchedule: () => invoke<ScheduleStatus>("install_schedule"),
+  uninstallSchedule: () => invoke<ScheduleStatus>("uninstall_schedule"),
+  listSignLogs: (limit = 100) => invoke<SignLogEntry[]>("list_sign_logs", { limit }),
 };
 
 export function errorKind(err: unknown): string {

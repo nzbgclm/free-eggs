@@ -4,6 +4,7 @@
 //! `providers/<id>/protocol.rs`，这里只通过 `providers` 分派。
 
 use serde::Serialize;
+use serde_json::Value;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -14,6 +15,7 @@ use crate::providers::{
     codearts::auth::AuthManager as CodeArtsAuth,
     workbuddy::auth::{self, AuthManager},
 };
+use crate::schedule;
 use crate::store;
 
 /// 统一错误结构，前端按 `kind` 分类展示。
@@ -117,10 +119,7 @@ pub async fn poll_add_account(
 }
 
 #[tauri::command]
-pub fn cancel_add_account(
-    manager: State<'_, AuthManager>,
-    codearts: State<'_, CodeArtsAuth>,
-) {
+pub fn cancel_add_account(manager: State<'_, AuthManager>, codearts: State<'_, CodeArtsAuth>) {
     manager.clear();
     codearts.cancel();
 }
@@ -216,9 +215,7 @@ pub struct ClaimResult {
     pub http_status: u16,
 }
 
-async fn load_checked_account(
-    uid: &str,
-) -> Result<(Account, ProviderCredential), CommandError> {
+async fn load_checked_account(uid: &str) -> Result<(Account, ProviderCredential), CommandError> {
     let mut account =
         store::find_account_by_uid(uid)?.ok_or_else(|| not_found("本地没有这个账号"))?;
     if !account.enabled {
@@ -319,4 +316,69 @@ pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
         message,
         http_status: report.http_status,
     })
+}
+
+// ---------- 调度与日志（M2） ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleStatus {
+    pub installed: bool,
+    pub plist_path: String,
+    pub program: String,
+    pub triggers: Vec<String>,
+}
+
+fn schedule_status_now() -> Result<ScheduleStatus, CommandError> {
+    let program =
+        std::env::current_exe().map_err(|err| CommandError::new("error", err.to_string()))?;
+    Ok(ScheduleStatus {
+        installed: schedule::is_installed(),
+        plist_path: schedule::plist_path().display().to_string(),
+        program: program.display().to_string(),
+        triggers: ["06:00", "07:30", "09:00"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    })
+}
+
+#[tauri::command]
+pub fn schedule_status() -> Result<ScheduleStatus, CommandError> {
+    schedule_status_now()
+}
+
+/// 安装/更新 LaunchAgent；ProgramArguments 指向当前进程的可执行文件。
+#[tauri::command]
+pub fn install_schedule() -> Result<ScheduleStatus, CommandError> {
+    let program =
+        std::env::current_exe().map_err(|err| CommandError::new("error", err.to_string()))?;
+    schedule::install(&program).map_err(CommandError::from)?;
+    schedule_status_now()
+}
+
+#[tauri::command]
+pub fn uninstall_schedule() -> Result<ScheduleStatus, CommandError> {
+    schedule::uninstall().map_err(CommandError::from)?;
+    schedule_status_now()
+}
+
+/// 最近的签到日志（新→旧），已脱敏；解析失败的行直接跳过。
+#[tauri::command]
+pub fn list_sign_logs(limit: usize) -> Result<Vec<Value>, CommandError> {
+    let limit = limit.clamp(1, 500);
+    let path = crate::log::sign_log_path();
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|err| CommandError::new("error", err.to_string()))?;
+    let mut rows: Vec<Value> = text
+        .lines()
+        .rev()
+        .take(limit)
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    rows.reverse();
+    Ok(rows)
 }

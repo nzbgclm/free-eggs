@@ -23,6 +23,7 @@ const addProvider = ref("workbuddy");
 const statuses = reactive<Record<string, CheckinState>>({});
 const claiming = reactive(new Set<string>());
 const refreshing = ref(false);
+const schedule = ref<import("./api").ScheduleStatus | null>(null);
 let toastTimer: number | undefined;
 /// 窗口重新获得焦点时，距上次刷新不足这个间隔就跳过，避免频繁切窗口反复打接口。
 const FOCUS_REFRESH_MS = 5 * 60 * 1000;
@@ -31,6 +32,7 @@ let lastRefreshAt = Date.now();
 onMounted(async () => {
   window.addEventListener("focus", onWindowFocus);
   await refresh(true);
+  void loadSchedule();
   try {
     const pending = await api.pendingAuth();
     if (pending) {
@@ -91,6 +93,27 @@ async function primeStatuses() {
     if (!current || current.state === "disabled") pending.push(account.uid);
   }
   if (pending.length > 0) await loadStatuses(pending);
+}
+
+async function loadSchedule() {
+  try {
+    schedule.value = await api.scheduleStatus();
+  } catch (err) {
+    // 调度状态读不到不影响账号列表。
+    schedule.value = null;
+    console.warn("读取调度状态失败", err);
+  }
+}
+
+async function toggleSchedule() {
+  try {
+    schedule.value = schedule.value?.installed
+      ? await api.uninstallSchedule()
+      : await api.installSchedule();
+    flash(schedule.value.installed ? "已开启每日自动签到" : "已关闭每日自动签到");
+  } catch (err) {
+    error.value = errorMessage(err);
+  }
 }
 
 /// 手动刷新：重新读账号列表，并把所有可查账号的状态重新拉一遍。
@@ -242,6 +265,8 @@ async function saveNote(uid: string, note: string | null) {
         @add="openAdd()"
         @refresh="manualRefresh"
         :refreshing="refreshing"
+        :schedule="schedule"
+        @toggle-schedule="toggleSchedule"
         @reauth="reauth"
         @toggle="toggle"
         @remove="remove"
