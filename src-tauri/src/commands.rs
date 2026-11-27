@@ -139,14 +139,12 @@ pub(crate) fn open_settings_window(app: &AppHandle) -> Result<(), CommandError> 
         let _ = window.set_focus();
         return Ok(());
     }
-    let _window = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
         .title("设置")
         .inner_size(820.0, 600.0)
         .min_inner_size(820.0, 600.0)
         .max_inner_size(820.0, 600.0)
         .resizable(false)
-        .maximizable(false)
-        .center()
         // 先隐藏，等页面加载完成再显示，避免窗口出现时的白屏闪烁。
         .visible(false)
         .on_page_load(|win, payload| {
@@ -154,12 +152,15 @@ pub(crate) fn open_settings_window(app: &AppHandle) -> Result<(), CommandError> 
                 let _ = win.show();
                 let _ = win.set_focus();
             }
-        })
-        .build()
-        .map_err(|err| CommandError {
-            kind: "window".into(),
-            message: format!("打开设置窗口失败：{err}"),
-        })?;
+        });
+    // maximizable 仅桌面端可用，iOS 上不提供。
+    // center/maximizable 仅桌面端可用，iOS 上不提供。
+    #[cfg(desktop)]
+    let builder = builder.center().maximizable(false);
+    let _window = builder.build().map_err(|err| CommandError {
+        kind: "window".into(),
+        message: format!("打开设置窗口失败：{err}"),
+    })?;
     Ok(())
 }
 

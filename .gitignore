@@ -25,3 +25,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Tauri iOS 生成工程（xcodegen 可重建）
+src-tauri/gen/

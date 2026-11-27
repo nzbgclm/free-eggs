@@ -293,7 +293,7 @@ async function saveNote(uid: string, note: string | null) {
       <div class="brand">
         <span class="mark">WB</span>
         <div class="brand-text">
-          <strong>FreeEggs</strong>
+          <strong>Free Eggs</strong>
           <span>多供应商账号签到</span>
         </div>
       </div>
@@ -352,6 +352,7 @@ async function saveNote(uid: string, note: string | null) {
       v-if="showAdd"
       :provider="addProvider"
       :initial="initialAuth"
+      :allow-code-arts="!isIOS"
       :expected-uid="expectedUid"
       @close="showAdd = false"
       @done="onAdded"

@@ -7,6 +7,14 @@ import {
   type SignLogEntry,
 } from "../api";
 import {
+  cancel as cancelNotifications,
+  isPermissionGranted,
+  pending as pendingNotifications,
+  requestPermission,
+  sendNotification,
+  Schedule,
+} from "@tauri-apps/plugin-notification";
+import {
   disable as disableAutostart,
   enable as enableAutostart,
   isEnabled as isAutostartEnabled,
@@ -30,6 +38,13 @@ const autostart = ref(false);
 const autostartBusy = ref(false);
 const busy = ref(false);
 const notice = ref("");
+
+const REMINDER_KEY = "freeeggs.reminderEnabled";
+const REMINDER_TIME_KEY = "freeeggs.reminderAt";
+const REMINDER_TITLE = "FreeEggs 签到提醒";
+const reminderEnabled = ref(localStorage.getItem(REMINDER_KEY) === "1");
+const reminderTime = ref(localStorage.getItem(REMINDER_TIME_KEY) ?? "09:00");
+const reminderBusy = ref(false);
 
 const logs = ref<SignLogEntry[]>([]);
 const logsLoading = ref(false);
@@ -132,7 +147,78 @@ async function toggleAutostart() {
 onMounted(() => {
   void loadSchedule();
   void loadAutostart();
+  void syncReminderPending();
 });
+
+function reminderParts() {
+  const [hour, minute] = reminderTime.value.split(":").map((part) => Number(part));
+  return { hour: Number.isFinite(hour) ? hour : 9, minute: Number.isFinite(minute) ? minute : 0 };
+}
+
+async function syncReminderPending() {
+  if (!props.mobile) return;
+  try {
+    const items = await pendingNotifications();
+    reminderEnabled.value = items.some((item) => item.title === REMINDER_TITLE);
+  } catch {
+    // 通知插件不可用时保持本地开关状态。
+  }
+}
+
+async function cancelReminder() {
+  const items = await pendingNotifications();
+  const ids = items
+    .filter((item) => item.title === REMINDER_TITLE)
+    .map((item) => item.id);
+  if (ids.length > 0) await cancelNotifications(ids);
+}
+
+async function applyReminder() {
+  if (!props.mobile) return;
+  reminderBusy.value = true;
+  try {
+    if (!reminderEnabled.value) {
+      await cancelReminder();
+      localStorage.setItem(REMINDER_KEY, "0");
+      notice.value = "已关闭每日签到提醒";
+      return;
+    }
+    const granted =
+      (await isPermissionGranted()) || (await requestPermission()) === "granted";
+    if (!granted) {
+      reminderEnabled.value = false;
+      localStorage.setItem(REMINDER_KEY, "0");
+      notice.value = "没有通知权限，无法开启提醒";
+      return;
+    }
+    await cancelReminder();
+    sendNotification({
+      title: REMINDER_TITLE,
+      body: "记得打开 FreeEggs 领取今天的签到积分。",
+      schedule: Schedule.interval(reminderParts()),
+    });
+    localStorage.setItem(REMINDER_KEY, "1");
+    localStorage.setItem(REMINDER_TIME_KEY, reminderTime.value);
+    notice.value = `每天 ${reminderTime.value} 提醒你签到`;
+  } catch (err) {
+    reminderEnabled.value = false;
+    notice.value = errorMessage(err);
+  } finally {
+    reminderBusy.value = false;
+  }
+}
+
+function toggleReminder() {
+  reminderEnabled.value = !reminderEnabled.value;
+  void applyReminder();
+}
+
+function onReminderTimeChange(event: Event) {
+  const value = (event.target as HTMLInputElement).value;
+  if (!/^\d{2}:\d{2}$/.test(value)) return;
+  reminderTime.value = value;
+  if (reminderEnabled.value) void applyReminder();
+}
 </script>
 
 <template>
@@ -203,7 +289,7 @@ onMounted(() => {
           <span>{{ item.label }}</span>
         </button>
       </nav>
-      <div class="side-foot">FreeEggs</div>
+      <div class="side-foot">Free Eggs</div>
     </aside>
 
     <section class="content">
@@ -214,7 +300,7 @@ onMounted(() => {
           <div class="row">
             <div class="text">
               <strong>开机自动启动</strong>
-              <span>登录 macOS 后自动在菜单栏启动 FreeEggs；不需要时可随时关闭。</span>
+              <span>登录 macOS 后自动在菜单栏启动 Free Eggs；不需要时可随时关闭。</span>
             </div>
             <button
               class="switch"
@@ -265,9 +351,34 @@ onMounted(() => {
           <div class="row">
             <div class="text">
               <strong>签到提醒</strong>
-              <span>移动端用系统本地通知提醒，不自动签到；通知接入随 iOS 构建一起验证。</span>
+              <span>每天固定时间发一条本地通知提醒你签到，不会自动领取。</span>
             </div>
+            <button
+              class="switch"
+              :class="{ on: reminderEnabled }"
+              role="switch"
+              :aria-checked="reminderEnabled"
+              :disabled="reminderBusy"
+              @click="toggleReminder"
+            >
+              <span class="knob"></span>
+            </button>
           </div>
+          <template v-if="reminderEnabled">
+            <div class="divider"></div>
+            <div class="row">
+              <div class="text">
+                <strong>提醒时间</strong>
+                <span>每天按这个时间提醒，设备重启后仍然有效。</span>
+              </div>
+              <input
+                class="time-input"
+                type="time"
+                :value="reminderTime"
+                @change="onReminderTimeChange"
+              />
+            </div>
+          </template>
           <div class="divider"></div>
           <div class="row">
             <div class="text">
@@ -326,7 +437,7 @@ onMounted(() => {
 
       <template v-else>
         <h1>关于</h1>
-        <p class="lead">FreeEggs · 多供应商签到工具</p>
+        <p class="lead">Free Eggs · 多供应商签到工具</p>
         <div class="card">
           <div class="row">
             <div class="text">
@@ -534,6 +645,15 @@ h1 {
 .divider {
   height: 1px;
   background: var(--line);
+}
+
+.time-input {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 6px 8px;
 }
 
 .switch {

@@ -12,6 +12,7 @@ const props = defineProps<{
   initial?: StartAuth | null;
   expectedUid?: string | null;
   provider?: string;
+  allowCodeArts?: boolean;
 }>();
 
 const selected = ref(props.provider ?? "");
@@ -242,7 +243,11 @@ async function close() {
           <strong>WorkBuddy</strong>
           <span>浏览器授权，签到积分</span>
         </button>
-        <button class="choose-card" @click="choose('codearts')">
+        <button
+          v-if="props.allowCodeArts !== false"
+          class="choose-card"
+          @click="choose('codearts')"
+        >
           <strong>CodeArts</strong>
           <span>华为云账号，活动福利签到</span>
         </button>

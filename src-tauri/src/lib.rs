@@ -15,29 +15,32 @@ pub fn run() {
         return;
     }
 
-    let codearts_auth =
-        providers::codearts::auth::AuthManager::new().expect("初始化 CodeArts 授权管理器失败");
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ))
-        .plugin(tauri_plugin_opener::init())
-        // 授权会话在启动时从 auth_pending.json 恢复（F2 跨重启）。
-        .manage(providers::workbuddy::auth::AuthManager::load())
-        .manage(codearts_auth)
+        .plugin(tauri_plugin_opener::init());
+    // 自启动只存在于桌面端；iOS 由系统管理，没有登录项概念。
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_autostart::init(
+        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+        None,
+    ));
+    builder
         .setup(|app| {
-            #[cfg(desktop)]
             use tauri::Manager;
             // iOS 沙盒里没有 ~/Library/Application Support，数据目录由系统注入。
             #[cfg(target_os = "ios")]
             {
-                use tauri::Manager;
                 if let Ok(dir) = app.path().app_data_dir() {
-                    std::env::set_var("FREEEGGS_DATA_DIR", dir);
+                    // setup 阶段尚未创建 worker 线程；iOS 没有 launchd，靠这里注入沙盒数据目录。
+                    unsafe { std::env::set_var("FREEEGGS_DATA_DIR", dir) };
                 }
             }
+            // 数据目录确定后再恢复授权会话（iOS 的目录来自 setup）。
+            app.manage(providers::workbuddy::auth::AuthManager::load());
+            app.manage(
+                providers::codearts::auth::AuthManager::new()
+                    .expect("初始化 CodeArts 授权管理器失败"),
+            );
             #[cfg(desktop)]
             {
                 setup_tray(app)?;
@@ -85,14 +88,14 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let open_item = MenuItem::with_id(app, "open", "打开 FreeEggs", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", "打开 Free Eggs", true, None::<&str>)?;
     let claim_item = MenuItem::with_id(app, "claim", "一键签到", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出 FreeEggs", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出 Free Eggs", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &claim_item, &settings_item, &quit_item])?;
 
     let mut tray = TrayIconBuilder::new()
-        .tooltip("FreeEggs")
+        .tooltip("Free Eggs")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
