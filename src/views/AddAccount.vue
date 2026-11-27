@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import workbuddyIcon from "../assets/workbuddy.png";
+import codeartsIcon from "../assets/codearts.png";
 import {
   api,
   errorMessage,
@@ -201,6 +203,34 @@ async function restart() {
   await begin();
 }
 
+async function cancelLogin() {
+  stopTimers();
+  if (phase.value === "waiting" || phase.value === "starting") {
+    try {
+      await api.cancelAddAccount(provider.value);
+    } catch {
+      // 忽略：即使后端取消失败，也回到供应商列表。
+    }
+  }
+  start.value = null;
+  selected.value = "";
+  polls.value = 0;
+  note.value = "";
+  error.value = "";
+  now.value = Date.now();
+  clockTimer = window.setInterval(() => (now.value = Date.now()), 1000);
+  phase.value = "choosing";
+}
+
+async function back() {
+  // 正在登录时，返回只取消当前登录并停留在添加页，不关闭整个页面。
+  if (phase.value === "waiting" || phase.value === "starting" || phase.value === "expired" || phase.value === "error") {
+    await cancelLogin();
+    return;
+  }
+  await close();
+}
+
 async function close() {
   stopTimers();
   // 已拿到凭证但成功提示还没播完就关了：照样通知父组件刷新列表。
@@ -220,36 +250,75 @@ async function close() {
 </script>
 
 <template>
-  <div class="backdrop" @click.self="close">
+  <div class="backdrop" @click.self="back">
     <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="add-title">
       <header class="head">
-        <div>
-          <h2 id="add-title">
-            {{
-              resumed
-                ? "继续授权"
-                : phase === "choosing"
-                  ? "添加账号"
-                  : `添加 ${providerLabel} 账号`
-            }}
-          </h2>
+        <button class="back" title="返回" aria-label="返回" @click="back">
+          <svg
+            viewBox="0 0 24 24"
+            width="20"
+            height="20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M15 5l-7 7 7 7" />
+          </svg>
+        </button>
+        <div class="head-titles">
+          <h2 id="add-title">添加账号</h2>
           <p class="sub">登录凭证只保存在本机</p>
         </div>
-        <button class="icon" title="关闭" @click="close">✕</button>
+        <span class="head-spacer" aria-hidden="true"></span>
       </header>
 
       <div v-if="phase === 'choosing'" class="choose">
         <button class="choose-card" @click="choose('workbuddy')">
-          <strong>WorkBuddy</strong>
-          <span>浏览器授权，签到积分</span>
+          <img :src="workbuddyIcon" alt="" class="choose-icon" />
+          <span class="choose-text">
+            <strong>WorkBuddy</strong>
+            <span>浏览器授权，签到积分</span>
+          </span>
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            class="choose-chevron"
+            aria-hidden="true"
+          >
+            <path d="M9 6l6 6-6 6" />
+          </svg>
         </button>
         <button
           v-if="props.allowCodeArts !== false"
           class="choose-card"
           @click="choose('codearts')"
         >
-          <strong>CodeArts</strong>
-          <span>华为云账号，活动福利签到</span>
+          <img :src="codeartsIcon" alt="" class="choose-icon" />
+          <span class="choose-text">
+            <strong>CodeArts</strong>
+            <span>华为云账号，活动福利签到</span>
+          </span>
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            class="choose-chevron"
+            aria-hidden="true"
+          >
+            <path d="M9 6l6 6-6 6" />
+          </svg>
         </button>
       </div>
 
@@ -290,6 +359,8 @@ async function close() {
           <button class="ghost" @click="openBrowser">{{ openLabel }}</button>
         </div>
 
+        <p class="url-hint">链接 10 分钟内有效；同一账号重复添加不会产生副本。</p>
+
         <div v-if="phase === 'waiting'" class="wait">
           <span class="spinner small" aria-hidden="true"></span>
           <div>
@@ -319,11 +390,10 @@ async function close() {
         </div>
       </template>
 
-      <footer class="foot">
-        <span class="hint">
-          链接 10 分钟内有效；同一账号重复添加不会产生副本。
-        </span>
-        <button class="ghost" @click="close">{{ phase === "done" ? "关闭" : "取消" }}</button>
+      <footer v-if="phase !== 'choosing' && phase !== 'done'" class="foot">
+        <button class="ghost" @click="cancelLogin">
+          {{ phase === "waiting" || phase === "starting" ? "取消登录" : "重新填写" }}
+        </button>
       </footer>
     </section>
   </div>
@@ -354,15 +424,47 @@ async function close() {
 }
 
 .head {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 38px;
+  align-items: center;
+  gap: 8px;
+}
+
+.head-titles {
+  text-align: center;
+}
+
+.back {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  border-radius: 999px;
+  background: rgba(252, 252, 254, 0.55);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow:
+    0 4px 14px rgba(20, 24, 31, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  color: var(--text);
+  cursor: pointer;
+}
+
+@media (prefers-color-scheme: dark) {
+  .back {
+    border-color: rgba(255, 255, 255, 0.14);
+    background: rgba(28, 29, 33, 0.55);
+    box-shadow:
+      0 4px 14px rgba(0, 0, 0, 0.34),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
 }
 
 h2 {
   margin: 0;
-  font-size: 19px;
+  font-size: 18px;
   letter-spacing: -0.01em;
 }
 
@@ -525,7 +627,7 @@ h2 {
 .foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
   margin-top: 20px;
   padding-top: 14px;
@@ -534,19 +636,19 @@ h2 {
 
 .choose {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  padding: 8px 0;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  padding: 12px 0;
 }
 
 .choose-card {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  align-items: flex-start;
-  padding: 18px;
+  flex-direction: row;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 15px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--surface);
   color: var(--text);
   text-align: left;
@@ -558,12 +660,39 @@ h2 {
   background: var(--surface-2);
 }
 
-.choose-card strong {
-  font-size: 15px;
+.choose-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  object-fit: cover;
+  flex: none;
 }
 
-.choose-card span {
+.choose-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.choose-text strong {
+  font-size: 15.5px;
+}
+
+.choose-text span {
   font-size: 12px;
+  color: var(--muted);
+}
+
+.choose-chevron {
+  color: var(--muted);
+  flex: none;
+}
+
+.url-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
   color: var(--muted);
 }
 

@@ -15,6 +15,7 @@ const props = defineProps<{
   claiming: Set<string>;
   refreshing?: boolean;
   claimingAll?: boolean;
+  hideAdd?: boolean;
 }>();
 const emit = defineEmits<{
   (e: "add"): void;
@@ -64,6 +65,20 @@ function toggleProvider(provider: string, count: number) {
 
 function visibleAccounts(group: { provider: string; accounts: AccountView[] }) {
   return isExpanded(group.provider) ? group.accounts : [];
+}
+
+function providerSub(group: { provider: string; accounts: AccountView[] }) {
+  let sum = 0;
+  let known = false;
+  for (const account of group.accounts) {
+    const status = props.statuses[account.uid];
+    const remaining = status?.state === "ready" ? status.view.remainingCredits : null;
+    if (typeof remaining === "number") {
+      sum += remaining;
+      known = true;
+    }
+  }
+  return known ? `总剩余 ${formatCredits(sum)}` : `${group.accounts.length} 个账号`;
 }
 
 function providerSummary(group: { provider: string; accounts: AccountView[] }) {
@@ -223,16 +238,6 @@ function askRemove(account: AccountView) {
   }, 3200);
 }
 
-function initial(account: AccountView) {
-  return (account.nickname || account.domain || "?").slice(0, 1).toUpperCase();
-}
-
-function hue(uid: string) {
-  let h = 0;
-  for (const ch of uid) h = (h * 31 + ch.charCodeAt(0)) % 360;
-  return `hsl(${h} 58% 46%)`;
-}
-
 function dateText(ms?: number | null) {
   if (!ms) return "";
   return new Date(ms).toLocaleDateString("zh-CN", {
@@ -328,7 +333,7 @@ function detailTitle(account: AccountView) {
         >
           {{ props.claimingAll ? "签到中…" : "一键签到" }}
         </button>
-        <button class="primary" @click="emit('add')">
+        <button v-if="!props.hideAdd" class="primary" @click="emit('add')">
           <span class="plus">+</span> 添加账号
         </button>
       </div>
@@ -338,7 +343,7 @@ function detailTitle(account: AccountView) {
       <div class="empty-art">◎</div>
       <h2>还没有账号</h2>
       <p>在浏览器里登录任一家账号即可添加；App 不会读取客户端数据目录。</p>
-      <div class="add-row">
+      <div v-if="!props.hideAdd" class="add-row">
         <button class="primary" @click="emit('add')">添加账号</button>
       </div>
     </div>
@@ -363,7 +368,7 @@ function detailTitle(account: AccountView) {
           />
           <span class="provider-copy">
             <strong class="provider-name">{{ providerName(group.provider) }}</strong>
-            <span class="provider-count">{{ group.accounts.length }} 个账号</span>
+            <span class="provider-sub">{{ providerSub(group) }}</span>
           </span>
           <span class="provider-summary">{{ providerSummary(group) }}</span>
           <svg
@@ -382,7 +387,12 @@ function detailTitle(account: AccountView) {
             <polyline points="6 9 12 15 18 9" />
           </svg>
         </button>
-        <ul v-if="visibleAccounts(group).length > 0" class="list">
+        <div
+          class="collapse"
+          :class="{ open: isExpanded(group.provider) }"
+          :inert="!isExpanded(group.provider)"
+        >
+          <ul class="list">
       <li
         v-for="account in visibleAccounts(group)"
         :key="`${account.provider}:${account.uid}`"
@@ -390,20 +400,15 @@ function detailTitle(account: AccountView) {
         :class="{ disabled: !account.enabled }"
         :title="detailTitle(account)"
       >
-        <div class="avatar" :style="{ background: hue(account.uid) }">
-          {{ initial(account) }}
-        </div>
-
         <div class="main">
           <div class="line1">
             <strong>{{ account.nickname || "未命名账号" }}</strong>
-            <span v-if="!account.enabled" class="tag off">已停用</span>
             <span v-if="expiryClass(account) !== 'ok'" class="tag warn">
               {{ expiryText(account) }}
             </span>
           </div>
 
-          <div class="line3">
+          <div v-if="editingUid === account.uid || account.note" class="line3">
             <template v-if="editingUid === account.uid">
               <input
                 v-model="draft"
@@ -417,7 +422,7 @@ function detailTitle(account: AccountView) {
               />
             </template>
             <button v-else class="note" title="点击编辑备注" @click="startEdit(account)">
-              {{ account.note || "＋ 添加备注" }}
+              {{ account.note }}
             </button>
           </div>
 
@@ -427,7 +432,7 @@ function detailTitle(account: AccountView) {
             <span class="status-text">查询今日状态…</span>
           </template>
           <template v-else-if="statusOf(account.uid).state === 'disabled'">
-            <span class="badge off">已停用</span>
+            <span class="tag off">已停用</span>
           </template>
           <template v-else-if="statusOf(account.uid).state === 'auth'">
             <span class="badge auth">授权失效</span>
@@ -456,23 +461,33 @@ function detailTitle(account: AccountView) {
           >
             {{ claimLabel(account.uid) }}
           </button>
-          <button @click="emit('reauth', account.uid)">重新授权</button>
-          <button @click="emit('toggle', account)">{{ account.enabled ? "停用" : "启用" }}</button>
-          <button class="danger" @click="askRemove(account)">
+          <button
+            title="重新登录该账号，刷新授权凭证；账号设置与备注保留"
+            @click="emit('reauth', account.uid)"
+          >
+            重新授权
+          </button>
+          <button
+            :title="
+              account.enabled
+                ? '暂停该账号的签到；账号与凭证保留，可随时启用'
+                : '恢复该账号的签到'
+            "
+            @click="emit('toggle', account)"
+          >
+            {{ account.enabled ? "停用" : "启用" }}
+          </button>
+          <button
+            class="danger"
+            title="删除账号与本机凭证；不可撤销，需重新登录才能添加"
+            @click="askRemove(account)"
+          >
             {{ confirmingUid === account.uid ? "确认删除？" : "删除" }}
           </button>
         </div>
       </li>
-        </ul>
-        <button
-          v-if="!isExpanded(group.provider) && group.accounts.length > 1"
-          class="peek"
-          type="button"
-          @click="toggleProvider(group.provider, group.accounts.length)"
-        >
-          <span class="peek-grip" aria-hidden="true"></span>
-          展开 {{ group.accounts.length }} 个账号
-        </button>
+          </ul>
+        </div>
       </section>
     </div>
 
@@ -630,6 +645,7 @@ function detailTitle(account: AccountView) {
 }
 
 .group-head {
+  -webkit-tap-highlight-color: transparent;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -642,8 +658,14 @@ function detailTitle(account: AccountView) {
   cursor: pointer;
 }
 
-.group-head:hover {
-  background: var(--row-hover);
+@media (hover: hover) and (pointer: fine) {
+  .group-head:hover {
+    background: var(--row-hover);
+  }
+}
+
+.group-head:active {
+  background: var(--soft);
 }
 
 .provider-icon {
@@ -667,9 +689,10 @@ function detailTitle(account: AccountView) {
   letter-spacing: 0.01em;
 }
 
-.provider-count {
+.provider-sub {
   font-size: 11.5px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .provider-summary {
@@ -682,38 +705,11 @@ function detailTitle(account: AccountView) {
 .chevron {
   flex: none;
   color: var(--muted);
-  transition: transform 180ms ease;
+  transition: transform 0.26s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .group.expanded .chevron {
   transform: rotate(180deg);
-}
-
-.peek {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  margin: 0 12px 12px;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--soft);
-  color: var(--muted);
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.peek:hover {
-  color: var(--text);
-  border-color: var(--line-strong);
-}
-
-.peek-grip {
-  width: 26px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--line-strong);
 }
 
 .ghost-add {
@@ -763,6 +759,25 @@ function detailTitle(account: AccountView) {
   margin: 0 0 18px;
 }
 
+.collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.2s ease;
+}
+
+.collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.collapse > .list {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .list {
   list-style: none;
   margin: 0;
@@ -776,7 +791,7 @@ function detailTitle(account: AccountView) {
 
 .row {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 14px;
   align-items: center;
   padding: 14px 16px;
@@ -791,25 +806,8 @@ function detailTitle(account: AccountView) {
   background: var(--row-hover);
 }
 
-.row.disabled .avatar {
-  filter: grayscale(1);
-  opacity: 0.55;
-}
-
 .row.disabled .line1 strong {
   color: var(--muted);
-}
-
-.avatar {
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  font-size: 17px;
-  font-weight: 600;
-  user-select: none;
 }
 
 .main {
@@ -966,15 +964,15 @@ function detailTitle(account: AccountView) {
 }
 
 .badge.open {
-  color: #1f7a48;
-  background: rgba(39, 166, 95, 0.12);
-  border-color: rgba(39, 166, 95, 0.3);
-}
-
-.badge.done {
   color: var(--accent);
   background: rgba(47, 111, 237, 0.12);
   border-color: rgba(47, 111, 237, 0.3);
+}
+
+.badge.done {
+  color: #1f7a48;
+  background: rgba(39, 166, 95, 0.12);
+  border-color: rgba(39, 166, 95, 0.3);
 }
 
 .badge.idle {
@@ -1071,7 +1069,7 @@ function detailTitle(account: AccountView) {
   }
 
   .row {
-    grid-template-columns: 38px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: start;
     gap: 10px 12px;
     padding: 14px 12px;
@@ -1084,6 +1082,53 @@ function detailTitle(account: AccountView) {
 
   .actions .claim {
     order: -1;
+  }
+}
+
+/*
+ * 触摸设备上 :hover 会一直粘在最后点过的元素上，导致按钮看起来“加粗/变色”。
+ * 这些悬停效果只在有鼠标的设备上生效。
+ */
+@media (hover: none) {
+  .row:hover {
+    background: transparent;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    color: var(--muted);
+    border-color: var(--line);
+  }
+
+  .actions button:hover {
+    background: transparent;
+    color: var(--muted);
+    border-color: transparent;
+  }
+
+  .actions .danger:hover {
+    color: var(--muted);
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .actions .claim:hover:not(:disabled) {
+    background: var(--accent);
+  }
+
+  .primary:hover {
+    background: var(--accent);
+  }
+
+  .primary.alt:hover {
+    background: var(--panel);
+  }
+
+  .note:hover {
+    color: var(--muted);
+  }
+
+  .mini:hover {
+    background: transparent;
   }
 }
 </style>

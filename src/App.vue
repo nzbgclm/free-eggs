@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import {
@@ -14,13 +14,23 @@ import {
 import AccountList from "./views/AccountList.vue";
 import AddAccount from "./views/AddAccount.vue";
 import SettingsPage from "./views/SettingsPage.vue";
+import StatsPage from "./views/StatsPage.vue";
 
 const accounts = ref<AccountView[]>([]);
 const loading = ref(true);
 const error = ref("");
 const toast = ref("");
 const showAdd = ref(false);
-const settingsPageOpen = ref(false);
+const settingsSub = ref(false);
+const activeTab = ref<"checkin" | "data" | "settings">("checkin");
+const statsMounted = ref(false);
+const settingsMounted = ref(false);
+const tabIndex = computed(() => tabs.findIndex((tab) => tab.id === activeTab.value));
+const tabs: { id: "checkin" | "data" | "settings"; label: string }[] = [
+  { id: "checkin", label: "签到" },
+  { id: "data", label: "数据" },
+  { id: "settings", label: "设置" },
+];
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const initialAuth = ref<StartAuth | null>(null);
@@ -219,9 +229,15 @@ async function claim(account: AccountView) {
   }
 }
 
+function selectTab(id: "checkin" | "data" | "settings") {
+  if (id === "data") statsMounted.value = true;
+  if (id === "settings") settingsMounted.value = true;
+  activeTab.value = id;
+}
+
 function openSettings() {
   if (isIOS) {
-    settingsPageOpen.value = true;
+    selectTab("settings");
     return;
   }
   void api.openSettings().catch((err) => (error.value = errorMessage(err)));
@@ -291,8 +307,8 @@ async function saveNote(uid: string, note: string | null) {
 </script>
 
 <template>
-  <div class="app">
-    <header class="top">
+  <div class="app" :class="{ 'ios-tabs': isIOS }">
+    <header v-if="!isIOS || activeTab === 'checkin'" class="top">
       <div class="brand">
         <div class="brand-text">
           <strong>Free Eggs</strong>
@@ -300,7 +316,27 @@ async function saveNote(uid: string, note: string | null) {
         </div>
       </div>
       <div class="top-actions">
-        <button class="gear" title="设置" aria-label="设置" @click="openSettings">
+        <button
+          v-if="isIOS && activeTab === 'checkin'"
+          class="add-glass"
+          title="添加账号"
+          aria-label="添加账号"
+          @click="openAdd()"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+        <button v-if="!isIOS" class="gear" title="设置" aria-label="设置" @click="openSettings">
           <svg
             viewBox="0 0 24 24"
             width="28"
@@ -319,11 +355,15 @@ async function saveNote(uid: string, note: string | null) {
       </div>
     </header>
 
-    <main>
-      <div v-if="loading" class="loading">正在读取本地账号…</div>
+    <main :class="{ 'with-tabbar': isIOS }">
+      <div v-if="loading && (!isIOS || activeTab === 'checkin')" class="loading">
+        正在读取本地账号…
+      </div>
       <AccountList
-        v-else
+        v-if="!loading"
+        v-show="!isIOS || activeTab === 'checkin'"
         :accounts="accounts"
+        :hide-add="isIOS"
         @add="openAdd()"
         @refresh="manualRefresh"
         :refreshing="refreshing"
@@ -338,7 +378,84 @@ async function saveNote(uid: string, note: string | null) {
         @claim="claim"
         @refresh-status="loadStatus"
       />
+      <StatsPage
+        v-if="isIOS && statsMounted"
+        v-show="activeTab === 'data'"
+        :accounts="accounts"
+        :statuses="statuses"
+      />
+      <SettingsPage
+        v-if="isIOS && settingsMounted"
+        v-show="activeTab === 'settings'"
+        mobile
+        embedded
+        @close="selectTab('checkin')"
+        @subpage="settingsSub = $event"
+      />
     </main>
+
+    <nav v-if="isIOS && !showAdd && !settingsSub" class="tabbar" aria-label="主导航">
+      <span
+        class="tab-pill"
+        :style="{ transform: `translateX(${tabIndex * 100}%)` }"
+        aria-hidden="true"
+      ></span>
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        class="tab"
+        :class="{ active: activeTab === tab.id }"
+        @click="selectTab(tab.id)"
+      >
+        <svg
+          v-if="tab.id === 'checkin'"
+          viewBox="0 0 24 24"
+          width="24"
+          height="24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9" />
+          <polyline points="8.2 12.2 10.9 14.9 15.9 9.6" />
+        </svg>
+        <svg
+          v-else-if="tab.id === 'data'"
+          viewBox="0 0 24 24"
+          width="24"
+          height="24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 20V11" />
+          <path d="M12 20V4" />
+          <path d="M19 20v-6" />
+        </svg>
+        <svg
+          v-else
+          viewBox="0 0 24 24"
+          width="24"
+          height="24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+        <span>{{ tab.label }}</span>
+      </button>
+    </nav>
 
     <div v-if="error" class="banner" role="alert">
       <span class="banner-mark">!</span>
@@ -358,9 +475,6 @@ async function saveNote(uid: string, note: string | null) {
       @done="onAdded"
     />
 
-    <div v-if="settingsPageOpen" class="settings-overlay">
-      <SettingsPage mobile @close="settingsPageOpen = false" />
-    </div>
   </div>
 </template>
 
@@ -408,6 +522,28 @@ async function saveNote(uid: string, note: string | null) {
   }
 }
 
+@media (prefers-color-scheme: dark) {
+  .add-glass {
+    border-color: rgba(255, 255, 255, 0.14);
+    background: rgba(28, 29, 33, 0.5);
+    box-shadow:
+      0 6px 18px rgba(0, 0, 0, 0.34),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .tabbar {
+    background: linear-gradient(160deg, rgba(58, 60, 68, 0.42), rgba(28, 30, 36, 0.3));
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow:
+      0 10px 30px rgba(0, 0, 0, 0.4),
+      inset 0 1px 1px rgba(255, 255, 255, 0.14);
+  }
+
+  .tab-pill {
+    background: rgba(76, 141, 255, 0.2);
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -426,6 +562,19 @@ body {
 button,
 input {
   font-family: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .app {
@@ -473,6 +622,7 @@ input {
   gap: 10px;
 }
 
+.add-glass,
 .gear {
   display: grid;
   place-items: center;
@@ -487,9 +637,32 @@ input {
   user-select: none;
 }
 
-.gear:hover {
-  color: var(--text);
-  border-color: var(--line-strong);
+.add-glass {
+  width: 44px;
+  height: 44px;
+  color: var(--accent);
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  background: transparent;
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow:
+    0 6px 18px rgba(20, 24, 31, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gear:hover {
+    color: var(--text);
+    border-color: var(--line-strong);
+  }
+
+  .add-glass:hover {
+    background: rgba(252, 252, 254, 0.72);
+  }
+}
+
+.add-glass:active {
+  background: rgba(252, 252, 254, 0.85);
 }
 
 main {
@@ -592,16 +765,103 @@ main {
     display: none;
   }
 
-  main {
-    padding: 0 12px 24px;
+  html,
+  body,
+  #app {
+    height: 100%;
+    overflow: hidden;
   }
 
-  .settings-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    background: var(--bg);
+  .app {
+    height: 100%;
+    min-height: 0;
+    padding-top: env(safe-area-inset-top);
+  }
+
+  main {
+    flex: 1;
+    min-height: 0;
+    padding: 0 12px 24px;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: none;
+  }
+
+  .with-tabbar {
+    padding-bottom: calc(102px + env(safe-area-inset-bottom));
+  }
+
+  .tabbar {
+    position: fixed;
+    left: 50%;
+    right: auto;
+    bottom: calc(env(safe-area-inset-bottom) - 24px);
+    transform: translateX(-50%);
+    z-index: 120;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: min(360px, calc(100% - 48px));
+    padding: 6px;
+    border-radius: 28px;
+    background: linear-gradient(160deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
+    -webkit-backdrop-filter: blur(40px) saturate(220%);
+    backdrop-filter: blur(40px) saturate(220%);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    box-shadow:
+      0 8px 26px rgba(20, 24, 31, 0.1),
+      inset 0 1px 1px rgba(255, 255, 255, 0.45);
+    user-select: none;
+  }
+
+  .tab-pill {
+    position: absolute;
+    top: 6px;
+    bottom: 6px;
+    left: 6px;
+    width: calc((100% - 12px) / 3);
+    border-radius: 999px;
+    background: rgba(47, 111, 237, 0.14);
+    transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+    pointer-events: none;
+  }
+
+  .tab {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0;
+    padding: 10px 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 0;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      color 0.15s ease,
+      background 0.15s ease;
+  }
+
+  .tab:active {
+    background: rgba(120, 125, 135, 0.12);
+  }
+
+  .tab.active {
+    color: var(--accent);
+  }
+
+  .tab svg {
+    display: block;
+    width: 26px;
+    height: 26px;
+  }
+
+  .ios-tabs .banner,
+  .ios-tabs .toast {
+    bottom: calc(110px + env(safe-area-inset-bottom));
   }
 }
 </style>
