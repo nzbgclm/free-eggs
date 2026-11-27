@@ -135,3 +135,10 @@ pub struct ClaimReport {
     pub data: Value,
     pub attempts: Vec<Attempt>,
 }
+
+/// WorkBuddy 积分余额（billing summary）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Credits {
+    pub remaining: f64,
+    pub total: f64,
+}

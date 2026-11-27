@@ -105,3 +105,20 @@ pub struct DeliveryData {
     #[serde(default)]
     pub server_time: Option<i64>,
 }
+
+/// 华为云策略中心的额度：used / total / remaining（后两者为派生值）。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Balance {
+    pub used: Option<f64>,
+    pub total: Option<f64>,
+    pub remaining: Option<f64>,
+}
+
+/// 套餐积分（snap-manager 统计接口）。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Credits {
+    pub remaining: Option<f64>,
+    pub used: Option<f64>,
+    pub total: Option<f64>,
+    pub package: Option<String>,
+}

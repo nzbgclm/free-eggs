@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::model::{
     AccountMeta, Attempt, AuthGrant, AuthPoll, AuthSession, CheckinStatus, ClaimReport, Credential,
-    Profile, StatusReport,
+    Credits, Profile, StatusReport,
 };
 
 // ---------- 端点（仅此文件） ----------
@@ -35,6 +35,28 @@ const STATUS_ENDPOINTS: &[(&str, &str)] = &[
     ),
     ("v2/checkin-status", "/v2/billing/meter/checkin-status"),
     ("no-v2/checkin-status", "/billing/meter/checkin-status"),
+];
+
+/// (可读标签, path)：积分余额（个人套餐 summary；企业号走 enterprise usage）。
+const SUMMARY_ENDPOINTS: &[(&str, &str)] = &[
+    (
+        "v2/resource-summary",
+        "/v2/billing/meter/get-user-resource-summary",
+    ),
+    (
+        "no-v2/resource-summary",
+        "/billing/meter/get-user-resource-summary",
+    ),
+];
+const ENTERPRISE_USAGE_ENDPOINTS: &[(&str, &str)] = &[
+    (
+        "v2/enterprise-usage",
+        "/v2/billing/meter/get-enterprise-user-usage",
+    ),
+    (
+        "no-v2/enterprise-usage",
+        "/billing/meter/get-enterprise-user-usage",
+    ),
 ];
 
 const CLAIM_ENDPOINTS: &[(&str, &str)] = &[
@@ -304,6 +326,122 @@ async fn status_impl(
         parsed: parse_status(&data),
         data,
         attempts,
+    })
+}
+
+// ---------- 积分余额 ----------
+
+/// 查询账号当前剩余积分（best-effort，失败由调用方忽略）。
+pub async fn credits(client: &Client, meta: &AccountMeta, cred: &Credential) -> Result<Credits> {
+    let domains = domains_for(meta);
+    let mut last_error = None;
+    for domain in &domains {
+        if let Some(enterprise_id) = meta.enterprise_id.as_deref() {
+            for &(_, path) in ENTERPRISE_USAGE_ENDPOINTS {
+                let url = format!("https://{domain}{path}");
+                match enterprise_credits(client, &url, &meta.uid, domain, cred, enterprise_id).await
+                {
+                    Ok(Some(credits)) => return Ok(credits),
+                    Ok(None) => {}
+                    Err(error) => last_error = Some(error),
+                }
+            }
+        }
+        for &(_, path) in SUMMARY_ENDPOINTS {
+            let url = format!("https://{domain}{path}");
+            match summary_credits(client, &url, &meta.uid, domain, cred).await {
+                Ok(Some(credits)) => return Ok(credits),
+                Ok(None) => {}
+                Err(error) => last_error = Some(error),
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("未能查询到 WorkBuddy 积分余额")))
+}
+
+async fn summary_credits(
+    client: &Client,
+    url: &str,
+    uid: &str,
+    domain: &str,
+    cred: &Credential,
+) -> Result<Option<Credits>> {
+    let resp = business_headers(client.post(url), uid, domain)
+        .bearer_auth(&cred.access_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .with_context(|| format!("POST {url} 失败"))?;
+    let http = resp.status().as_u16();
+    let body = read_json(resp).await?;
+    if http != 200 || !business_ok(&body) {
+        return Ok(None);
+    }
+    let packages = body
+        .get("data")
+        .and_then(|data| data.get("Packages"))
+        .and_then(Value::as_array);
+    let Some(packages) = packages else {
+        return Ok(None);
+    };
+    let mut total = 0.0;
+    let mut remaining = 0.0;
+    for package in packages {
+        total += capacity(package, "CycleTotalCapacity");
+        remaining += capacity(package, "CycleRemainCapacity");
+    }
+    Ok(Some(Credits { remaining, total }))
+}
+
+async fn enterprise_credits(
+    client: &Client,
+    url: &str,
+    uid: &str,
+    domain: &str,
+    cred: &Credential,
+    enterprise_id: &str,
+) -> Result<Option<Credits>> {
+    let resp = business_headers(client.post(url), uid, domain)
+        .bearer_auth(&cred.access_token)
+        .header("X-Enterprise-Id", enterprise_id)
+        .json(&json!({}))
+        .send()
+        .await
+        .with_context(|| format!("POST {url} 失败"))?;
+    let http = resp.status().as_u16();
+    let body = read_json(resp).await?;
+    if http != 200 {
+        return Ok(None);
+    }
+    let data = body
+        .get("data")
+        .and_then(|d| d.get("data"))
+        .unwrap_or_else(|| body.get("data").unwrap_or(&Value::Null));
+    let limit = number(data, "limitNum");
+    let used = number(data, "credit");
+    match (limit, used) {
+        (Some(limit), Some(used)) => Ok(Some(Credits {
+            remaining: (limit - used).max(0.0),
+            total: limit,
+        })),
+        _ => Ok(None),
+    }
+}
+
+fn capacity(value: &Value, key: &str) -> f64 {
+    value
+        .get(key)
+        .and_then(|item| {
+            item.as_f64()
+                .or_else(|| item.as_str().and_then(|text| text.parse().ok()))
+        })
+        .unwrap_or(0.0)
+}
+
+fn number(value: &Value, key: &str) -> Option<f64> {
+    value.get(key).and_then(|item| {
+        item.as_f64()
+            .or_else(|| item.as_str().and_then(|text| text.parse().ok()))
     })
 }
 

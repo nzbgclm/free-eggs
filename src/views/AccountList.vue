@@ -5,6 +5,7 @@ import {
   type CheckinState,
   type CheckinView,
 } from "../api";
+import { maskId } from "../prefs";
 
 const props = defineProps<{
   accounts: AccountView[];
@@ -34,6 +35,15 @@ const PROVIDER_NAMES: Record<string, string> = {
 function providerName(provider: string) {
   return PROVIDER_NAMES[provider] ?? provider;
 }
+
+const allCheckedIn = computed(() => {
+  const enabled = props.accounts.filter((account) => account.enabled);
+  if (enabled.length === 0) return false;
+  return enabled.every((account) => {
+    const status = props.statuses[account.uid];
+    return status?.state === "ready" && status.view.checkedIn;
+  });
+});
 
 const groups = computed(() => {
   const buckets = new Map<string, AccountView[]>();
@@ -81,17 +91,29 @@ function statusClass(uid: string): string {
   return "open";
 }
 
+function formatCredits(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  if (Number.isInteger(rounded)) return String(rounded);
+  return rounded.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+function joinMeta(parts: string[]): string {
+  return parts.filter(Boolean).join(" · ");
+}
+
 function statusMeta(uid: string): string {
   const view = readyView(uid);
   if (!view) return "";
+  const remaining =
+    view.remainingCredits != null ? `剩余 ${formatCredits(view.remainingCredits)}` : "";
   if (view.checkedIn) {
-    const today = view.todayCredit > 0 ? ` · 今日 +${view.todayCredit}` : "";
-    return `连续 ${view.streakDays} 天${today}`;
+    const today = view.todayCredit > 0 ? `今日 +${view.todayCredit}` : "";
+    return joinMeta([today, remaining]);
   }
   if (!view.active) {
     return `活动时间 ${view.startTime} ~ ${view.endTime}`;
   }
-  return `连续 ${view.streakDays} 天 · 今日可得 +${view.dailyCredit}`;
+  return joinMeta([`今日可得 +${view.dailyCredit}`, remaining]);
 }
 
 function claimLabel(uid: string): string {
@@ -189,7 +211,7 @@ function expiryClass(account: AccountView) {
 }
 
 function detailTitle(account: AccountView) {
-  const bits = [account.nickname || "未命名账号", account.uid, account.domain || "域名未知"];
+  const bits = [account.nickname || "未命名账号", maskId(account.uid), account.domain || "域名未知"];
   bits.push(expiryText(account));
   if (account.last_refresh_at) bits.push(`授权于 ${dateText(account.last_refresh_at)}`);
   return bits.join(" · ");
@@ -229,10 +251,10 @@ function detailTitle(account: AccountView) {
         </button>
         <button
           class="primary alt"
-          :disabled="props.claimingAll"
+          :disabled="props.claimingAll || allCheckedIn"
           @click="emit('claim-all')"
         >
-          {{ props.claimingAll ? "签到中…" : "一键签到" }}
+          {{ props.claimingAll ? "签到中…" : allCheckedIn ? "全部已签到" : "一键签到" }}
         </button>
         <button class="primary" @click="emit('add')">
           <span class="plus">+</span> 添加账号
@@ -808,3 +830,30 @@ h1 {
   }
 }
 </style>
+@media (max-width: 720px) {
+  .bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .add-row {
+    justify-content: flex-start;
+  }
+
+  .row {
+    grid-template-columns: 38px minmax(0, 1fr);
+    align-items: start;
+    gap: 10px 12px;
+    padding: 14px 12px;
+  }
+
+  .actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+
+  .actions .claim {
+    order: -1;
+  }
+}

@@ -225,6 +225,8 @@ pub struct CheckinView {
     pub start_time: String,
     pub end_time: String,
     pub http_status: u16,
+    /// CodeArts 套餐积分剩余；WorkBuddy 或查询失败为 None。
+    pub remaining_credits: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -301,6 +303,21 @@ pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
         return Err(CommandError::new("biz", message));
     }
     let parsed = report.parsed;
+    let remaining_credits = match (&account.provider, &credential) {
+        (Provider::WorkBuddy, ProviderCredential::WorkBuddy(cred)) => {
+            providers::workbuddy::protocol::credits(&http, &account.to_meta(), cred)
+                .await
+                .ok()
+                .map(|credits| credits.remaining)
+        }
+        (Provider::CodeArts, ProviderCredential::CodeArts(cred)) => {
+            providers::codearts::protocol::credits(&http, cred)
+                .await
+                .ok()
+                .and_then(|(credits, _)| credits.remaining)
+        }
+        _ => None,
+    };
     Ok(CheckinView {
         active: parsed.active,
         checked_in: parsed.checked_in,
@@ -312,6 +329,7 @@ pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
         start_time: parsed.start_time,
         end_time: parsed.end_time,
         http_status: report.http_status,
+        remaining_credits,
     })
 }
 

@@ -46,7 +46,6 @@ export interface CommandError {
 export interface CheckinView {
   active: boolean;
   checkedIn: boolean;
-  streakDays: number;
   dailyCredit: number;
   todayCredit: number;
   totalCredits: number;
@@ -54,6 +53,7 @@ export interface CheckinView {
   startTime: string;
   endTime: string;
   httpStatus: number;
+  remainingCredits?: number | null;
 }
 
 export type ClaimOutcome =

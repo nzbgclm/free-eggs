@@ -22,6 +22,18 @@ pub fn run() {
         // 授权会话在启动时从 auth_pending.json 恢复（F2 跨重启）。
         .manage(providers::workbuddy::auth::AuthManager::load())
         .manage(codearts_auth)
+        .setup(|app| {
+            // iOS 沙盒里没有 ~/Library/Application Support，数据目录由系统注入。
+            #[cfg(target_os = "ios")]
+            {
+                use tauri::Manager;
+                if let Ok(dir) = app.path().app_data_dir() {
+                    std::env::set_var("FREEEGGS_DATA_DIR", dir);
+                }
+            }
+            let _ = app;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::list_accounts,
             commands::pending_auth,

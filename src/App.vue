@@ -11,12 +11,16 @@ import {
 } from "./api";
 import AccountList from "./views/AccountList.vue";
 import AddAccount from "./views/AddAccount.vue";
+import SettingsPage from "./views/SettingsPage.vue";
 
 const accounts = ref<AccountView[]>([]);
 const loading = ref(true);
 const error = ref("");
 const toast = ref("");
 const showAdd = ref(false);
+const settingsPageOpen = ref(false);
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const initialAuth = ref<StartAuth | null>(null);
 const expectedUid = ref<string | null>(null);
 const addProvider = ref("workbuddy");
@@ -189,6 +193,10 @@ async function claim(account: AccountView) {
 }
 
 function openSettings() {
+  if (isIOS) {
+    settingsPageOpen.value = true;
+    return;
+  }
   void api.openSettings().catch((err) => (error.value = errorMessage(err)));
 }
 
@@ -324,6 +332,10 @@ async function saveNote(uid: string, note: string | null) {
       @close="showAdd = false"
       @done="onAdded"
     />
+
+    <div v-if="settingsPageOpen" class="settings-overlay">
+      <SettingsPage mobile @close="settingsPageOpen = false" />
+    </div>
   </div>
 </template>
 
@@ -566,3 +578,30 @@ main {
   }
 }
 </style>
+@media (max-width: 720px) {
+  .app {
+    padding: 0;
+  }
+
+  .top {
+    padding: 14px 14px 10px;
+    gap: 10px;
+  }
+
+  .brand-text span,
+  .stage {
+    display: none;
+  }
+
+  main {
+    padding: 0 12px 24px;
+  }
+
+  .settings-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    background: var(--bg);
+    overflow-y: auto;
+  }
+}

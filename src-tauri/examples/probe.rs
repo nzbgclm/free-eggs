@@ -53,6 +53,12 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow!("用法: probe status <uid> [--legacy]"))?;
             cmd_status(uid, args.iter().any(|a| a == "--legacy")).await
         }
+        Some("credits") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe credits <uid>"))?;
+            cmd_credits(uid).await
+        }
         Some("claim") => {
             let uid = args
                 .get(1)
@@ -75,6 +81,18 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow!("用法: probe codearts-claim <uid>"))?;
             cmd_codearts_claim(uid).await
         }
+        Some("codearts-credits") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe codearts-credits <uid>"))?;
+            cmd_codearts_credits(uid).await
+        }
+        Some("codearts-balance") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe codearts-balance <uid>"))?;
+            cmd_codearts_balance(uid).await
+        }
         _ => {
             print_usage();
             Ok(())
@@ -90,12 +108,15 @@ fn print_usage() {
     println!("                     --raw 额外打印 profile 原始响应（默认只打印摘要，避免 PII）");
     println!("  status <uid> [--legacy]   查询签到状态，打印 data 全字段");
     println!("  claim <uid> [--legacy]    领取今日签到积分，打印 data 全字段");
+    println!("  credits <uid>             查询 WorkBuddy 剩余积分");
     println!("  （--legacy 强制使用无 /v2 的旧路径，仅 M0 §10 第 3 项验证用）");
     println!();
     println!("CodeArts（华为云）:");
     println!("  codearts-auth [--no-open]       打开华为云登录页 → 本地回调 → 保存凭证");
     println!("  codearts-status <uid>           查询「每日签到」活动");
     println!("  codearts-claim <uid>            领取 + 确认（未签到账号才有效）");
+    println!("  codearts-balance <uid>          查询令牌余额（used / total / remaining）");
+    println!("  codearts-credits <uid>          查询套餐积分剩余");
 }
 
 // ---------- auth ----------
@@ -378,6 +399,46 @@ async fn cmd_codearts_status(uid: &str) -> Result<()> {
     Ok(())
 }
 
+async fn cmd_codearts_credits(uid: &str) -> Result<()> {
+    store::find_account(Provider::CodeArts, uid)?.ok_or_else(|| {
+        anyhow!("本地没有 codearts uid={uid} 的账号；请先运行 `probe codearts-auth`")
+    })?;
+    let http = net::http_client()?;
+    let credential = load_codearts_credential(uid)?;
+    let credential = codearts::auth::ensure_valid(&http, uid, &credential).await?;
+    let (credits, raw) = codearts::protocol::credits(&http, &credential)
+        .await
+        .context("调用 CodeArts 套餐统计接口失败")?;
+    println!("=== codearts credits ===");
+    println!(
+        "remaining={:?} used={:?} total={:?} package={:?}",
+        credits.remaining, credits.used, credits.total, credits.package
+    );
+    println!("--- 原始响应（已打码）---");
+    println!("{}", pretty(&client::redact(&raw)));
+    Ok(())
+}
+
+async fn cmd_codearts_balance(uid: &str) -> Result<()> {
+    store::find_account(Provider::CodeArts, uid)?.ok_or_else(|| {
+        anyhow!("本地没有 codearts uid={uid} 的账号；请先运行 `probe codearts-auth`")
+    })?;
+    let http = net::http_client()?;
+    let credential = load_codearts_credential(uid)?;
+    let credential = codearts::auth::ensure_valid(&http, uid, &credential).await?;
+    let (balance, raw) = codearts::protocol::balance(&http, &credential)
+        .await
+        .context("调用 CodeArts 余额接口失败")?;
+    println!("=== codearts balance ===");
+    println!(
+        "used={:?} total={:?} remaining={:?}",
+        balance.used, balance.total, balance.remaining
+    );
+    println!("--- 原始响应（已打码）---");
+    println!("{}", pretty(&client::redact(&raw)));
+    Ok(())
+}
+
 async fn cmd_codearts_claim(uid: &str) -> Result<()> {
     let account = store::find_account(Provider::CodeArts, uid)?.ok_or_else(|| {
         anyhow!("本地没有 codearts uid={uid} 的账号；请先运行 `probe codearts-auth`")
@@ -452,6 +513,20 @@ fn print_status_summary(report: &StatusReport) {
 }
 
 // ---------- claim ----------
+
+async fn cmd_credits(uid: &str) -> Result<()> {
+    let account = load_account(uid)?;
+    let credential = load_credential(uid)?;
+    let http = net::http_client()?;
+    let credits = client::protocol::credits(&http, &account.to_meta(), &credential)
+        .await
+        .context("调用 WorkBuddy 积分接口失败")?;
+    println!(
+        "=== workbuddy credits ===\nremaining={} total={}",
+        credits.remaining, credits.total
+    );
+    Ok(())
+}
 
 async fn cmd_claim(uid: &str, legacy: bool) -> Result<()> {
     let account = load_account(uid)?;

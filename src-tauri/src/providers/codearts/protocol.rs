@@ -20,7 +20,7 @@ use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::model::{Credential, DeliveryData, Identity, TokenResponse};
+use super::model::{Balance, Credential, Credits, DeliveryData, Identity, TokenResponse};
 
 // ---- 华为云/CodeArts 固定值 -------------------------------------------------
 
@@ -34,6 +34,9 @@ const STS_ORIGIN: &str = "https://sts.cn-north-4.myhuaweicloud.com";
 const TOKEN_PATH: &str = "/v1/oauth2/tokens";
 const CALLER_IDENTITY_PATH: &str = "/v5/caller-identity";
 const POLICY_ORIGIN: &str = "https://snap-access.cn-north-4.myhuaweicloud.com";
+const BENEFIT_ORIGIN: &str = "https://opengw.developer.huaweicloud.com";
+const BALANCE_PATH: &str = "/api/v1/user/tokens/balance";
+const STATISTICS_PATH: &str = "/snap-manager/v1/statistics/plugin";
 const DELIVERY_PATH: &str = "/v1/ops/delivery";
 const CLAIM_PATH: &str = "/v1/ops/claim";
 const CONFIRM_PATH: &str = "/v1/ops/confirm";
@@ -265,6 +268,96 @@ pub async fn delivery(client: &Client, credential: &Credential) -> Result<(Deliv
     let parsed: DeliveryData =
         serde_json::from_value(data).context("delivery data 结构不符合预期")?;
     Ok((parsed, value))
+}
+
+pub async fn credits(client: &Client, credential: &Credential) -> Result<(Credits, Value)> {
+    let url = format!("{POLICY_ORIGIN}{STATISTICS_PATH}");
+    let (status, body) = signed_get(client, credential, &url).await?;
+    let value: Value = serde_json::from_str(&body)
+        .with_context(|| format!("credits 响应不是 JSON（HTTP {status}）"))?;
+    let metrics = value
+        .get("metrics")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if metrics.is_empty() {
+        bail!(
+            "credits 响应缺少 metrics（HTTP {status}）raw={}",
+            truncate(&body)
+        );
+    }
+    let credit = metrics
+        .iter()
+        .find(|m| m.get("name").and_then(Value::as_str) == Some("usageTotalPackageCredit"))
+        .or_else(|| {
+            metrics
+                .iter()
+                .find(|m| number(m, &["package_credit_remain"]).is_some())
+        });
+    let remaining = credit.and_then(|m| number(m, &["package_credit_remain"]));
+    let total = credit.and_then(|m| number(m, &["package_credit_amount"]));
+    let used = credit.and_then(|m| number(m, &["package_credit_used"]));
+    let package = value
+        .get("package")
+        .and_then(|pkg| {
+            pkg.get("package_name_cn")
+                .or_else(|| pkg.get("package_name_en"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_string);
+    Ok((
+        Credits {
+            remaining,
+            used,
+            total,
+            package,
+        },
+        value,
+    ))
+}
+
+pub async fn balance(client: &Client, credential: &Credential) -> Result<(Balance, Value)> {
+    let url = format!("{BENEFIT_ORIGIN}{BALANCE_PATH}");
+    let (status, body) = signed_get(client, credential, &url).await?;
+    let value: Value = serde_json::from_str(&body)
+        .with_context(|| format!("balance 响应不是 JSON（HTTP {status}）"))?;
+    let error_code = value
+        .get("error_code")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if error_code != "0000" {
+        bail!(
+            "balance 业务错误 HTTP {status} error_code={error_code}: {} raw={}",
+            value
+                .get("error_msg")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            truncate(&body)
+        );
+    }
+    let result = value.get("result").cloned().unwrap_or(Value::Null);
+    let used = number(&result, &["used_amount", "usedAmount", "used_tokens"]);
+    let total = number(&result, &["total_quota", "totalQuota", "total_tokens"]);
+    let remaining = match (used, total) {
+        (Some(used), Some(total)) => Some((total - used).max(0.0)),
+        _ => None,
+    };
+    Ok((
+        Balance {
+            used,
+            total,
+            remaining,
+        },
+        value,
+    ))
+}
+
+fn number(value: &Value, keys: &[&str]) -> Option<f64> {
+    keys.iter().find_map(|key| {
+        let item = value.get(*key)?;
+        item.as_f64()
+            .or_else(|| item.as_str().and_then(|text| text.parse().ok()))
+    })
 }
 
 /// `POST /v1/ops/claim`：领取。返回 HTTP 状态与原始 JSON，由上层判成功/已领。

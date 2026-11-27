@@ -6,8 +6,12 @@ import {
   type ScheduleStatus,
   type SignLogEntry,
 } from "../api";
+import { maskAccountIds, setMaskAccountIds } from "../prefs";
 
 type Tab = "general" | "logs" | "about";
+
+const props = defineProps<{ mobile?: boolean }>();
+const emit = defineEmits<{ (e: "close"): void }>();
 
 const tab = ref<Tab>("general");
 const tabs: { id: Tab; label: string }[] = [
@@ -98,7 +102,12 @@ onMounted(() => {
 <template>
   <div class="settings">
     <aside class="side">
-      <div class="side-title">设置</div>
+      <div class="side-title">
+        <button v-if="props.mobile" class="back" @click="emit('close')">
+          ‹ 返回
+        </button>
+        <span>设置</span>
+      </div>
       <nav class="nav">
         <button
           v-for="item in tabs"
@@ -165,7 +174,7 @@ onMounted(() => {
       <template v-if="tab === 'general'">
         <h1>通用</h1>
         <p class="lead">自动化与运行方式</p>
-        <div class="card">
+        <div v-if="!props.mobile" class="card">
           <div class="row">
             <div class="text">
               <strong>每日自动签到</strong>
@@ -196,6 +205,38 @@ onMounted(() => {
               <strong>网络与数据</strong>
               <span>只调用官方接口；不读写 WorkBuddy / CodeArts 客户端的数据目录。</span>
             </div>
+          </div>
+        </div>
+        <div v-else class="card">
+          <div class="row">
+            <div class="text">
+              <strong>签到提醒</strong>
+              <span>移动端用系统本地通知提醒，不自动签到；通知接入随 iOS 构建一起验证。</span>
+            </div>
+          </div>
+          <div class="divider"></div>
+          <div class="row">
+            <div class="text">
+              <strong>网络与数据</strong>
+              <span>只调用官方接口；数据保存在 App 沙盒内。</span>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <div class="text">
+              <strong>脱敏显示账号 ID</strong>
+              <span>悬停账号时只显示 ID 的前 4 位与后 4 位；默认开启。</span>
+            </div>
+            <button
+              class="switch"
+              :class="{ on: maskAccountIds }"
+              role="switch"
+              :aria-checked="maskAccountIds"
+              @click="setMaskAccountIds(!maskAccountIds)"
+            >
+              <span class="knob"></span>
+            </button>
           </div>
         </div>
         <p v-if="notice" class="notice">{{ notice }}</p>
@@ -297,7 +338,19 @@ onMounted(() => {
   border-right: 1px solid var(--line);
 }
 
+.back {
+  margin-right: 8px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .side-title {
+  display: flex;
+  align-items: center;
   padding: 0 8px;
   font-size: 17px;
   font-weight: 700;
@@ -380,6 +433,10 @@ h1 {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 2px 16px;
+}
+
+.card + .card {
+  margin-top: 12px;
 }
 
 .row {
@@ -578,3 +635,38 @@ h1 {
   }
 }
 </style>
+
+@media (max-width: 720px) {
+  .settings {
+    flex-direction: column;
+    height: 100%;
+    min-height: 100vh;
+  }
+
+  .side {
+    width: auto;
+    flex: 0 0 auto;
+    gap: 8px;
+    padding: 14px 12px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .nav {
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  .nav-item {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .side-foot {
+    display: none;
+  }
+
+  .content {
+    padding: 16px 14px 28px;
+  }
+}

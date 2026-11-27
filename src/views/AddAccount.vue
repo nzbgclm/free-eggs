@@ -602,3 +602,18 @@ h2 {
   }
 }
 </style>
+@media (max-width: 720px) {
+  .backdrop {
+    padding: 0;
+    background: var(--panel);
+  }
+
+  .dialog {
+    width: 100%;
+    min-height: 100%;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 26px 18px 20px;
+  }
+}
