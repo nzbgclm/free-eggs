@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import {
   type AccountView,
   type CheckinState,
   type CheckinView,
 } from "../api";
 import { maskId } from "../prefs";
+import workbuddyIcon from "../assets/workbuddy.png";
+import codeartsIcon from "../assets/codearts.png";
 
 const props = defineProps<{
   accounts: AccountView[];
@@ -34,6 +36,42 @@ const PROVIDER_NAMES: Record<string, string> = {
 
 function providerName(provider: string) {
   return PROVIDER_NAMES[provider] ?? provider;
+}
+
+const PROVIDER_ICONS: Record<string, string> = {
+  workbuddy: workbuddyIcon,
+  codearts: codeartsIcon,
+};
+
+function providerIcon(provider: string) {
+  return PROVIDER_ICONS[provider] ?? "";
+}
+
+const expandedProviders = reactive(new Set<string>());
+
+function isExpanded(provider: string) {
+  return expandedProviders.has(provider);
+}
+
+function toggleProvider(provider: string, count: number) {
+  if (count < 2) return;
+  if (expandedProviders.has(provider)) {
+    expandedProviders.delete(provider);
+  } else {
+    expandedProviders.add(provider);
+  }
+}
+
+function visibleAccounts(group: { provider: string; accounts: AccountView[] }) {
+  return isExpanded(group.provider) ? group.accounts : group.accounts.slice(0, 1);
+}
+
+function providerSummary(group: { provider: string; accounts: AccountView[] }) {
+  const done = group.accounts.filter((account) => {
+    const status = props.statuses[account.uid];
+    return status?.state === "ready" && status.view.checkedIn;
+  }).length;
+  return `${done}/${group.accounts.length} 已签到`;
 }
 
 const progress = computed(() => {
@@ -306,14 +344,47 @@ function detailTitle(account: AccountView) {
     </div>
 
     <div v-else class="groups">
-      <section v-for="group in groups" :key="group.provider" class="group">
-        <header class="group-head">
-          <span class="provider-name">{{ providerName(group.provider) }}</span>
-          <span class="provider-count">{{ group.accounts.length }} 个账号</span>
-        </header>
+      <section
+        v-for="group in groups"
+        :key="group.provider"
+        class="group"
+        :class="{ expanded: isExpanded(group.provider) }"
+      >
+        <button
+          class="group-head"
+          type="button"
+          :aria-expanded="isExpanded(group.provider)"
+          @click="toggleProvider(group.provider, group.accounts.length)"
+        >
+          <img
+            class="provider-icon"
+            :src="providerIcon(group.provider)"
+            :alt="providerName(group.provider)"
+          />
+          <span class="provider-copy">
+            <strong class="provider-name">{{ providerName(group.provider) }}</strong>
+            <span class="provider-count">{{ group.accounts.length }} 个账号</span>
+          </span>
+          <span class="provider-summary">{{ providerSummary(group) }}</span>
+          <svg
+            v-if="group.accounts.length > 1"
+            class="chevron"
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </button>
         <ul class="list">
       <li
-        v-for="account in group.accounts"
+        v-for="account in visibleAccounts(group)"
         :key="`${account.provider}:${account.uid}`"
         class="row"
         :class="{ disabled: !account.enabled }"
@@ -393,6 +464,15 @@ function detailTitle(account: AccountView) {
         </div>
       </li>
         </ul>
+        <button
+          v-if="!isExpanded(group.provider) && group.accounts.length > 1"
+          class="peek"
+          type="button"
+          @click="toggleProvider(group.provider, group.accounts.length)"
+        >
+          <span class="peek-grip" aria-hidden="true"></span>
+          展开其余 {{ group.accounts.length - 1 }} 个账号
+        </button>
       </section>
     </div>
 
@@ -543,18 +623,46 @@ function detailTitle(account: AccountView) {
 .group {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  overflow: hidden;
 }
 
 .group-head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 0 4px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.group-head:hover {
+  background: var(--row-hover);
+}
+
+.provider-icon {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.provider-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
 .provider-name {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
 }
@@ -562,6 +670,50 @@ function detailTitle(account: AccountView) {
 .provider-count {
   font-size: 11.5px;
   color: var(--muted);
+}
+
+.provider-summary {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chevron {
+  flex: none;
+  color: var(--muted);
+  transition: transform 180ms ease;
+}
+
+.group.expanded .chevron {
+  transform: rotate(180deg);
+}
+
+.peek {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 0 12px 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.peek:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.peek-grip {
+  width: 26px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line-strong);
 }
 
 .ghost-add {
@@ -615,9 +767,10 @@ function detailTitle(account: AccountView) {
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--panel);
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
   overflow: hidden;
 }
 
