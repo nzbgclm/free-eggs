@@ -248,7 +248,6 @@ function onReminderTimeChange(event: Event) {
         <button v-if="subpage === 'logs'" class="mini" :disabled="logsLoading" @click="loadLogs">
           {{ logsLoading ? "读取中…" : "刷新" }}
         </button>
-        <span v-else class="head-spacer"></span>
       </header>
       <template v-if="subpage === 'logs'">
         <p v-if="logsLoading" class="empty">读取中…</p>
@@ -539,16 +538,32 @@ function onReminderTimeChange(event: Event) {
 }
 
 .sub-head {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  min-height: 38px;
 }
 
 .sub-head h1 {
-  flex: 1;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
   margin: 0;
-  font-size: 26px;
-  letter-spacing: -0.02em;
+  font-size: 18px;
+  letter-spacing: -0.01em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.sub-head .back {
+  position: absolute;
+  left: 0;
+}
+
+.sub-head .mini {
+  position: absolute;
+  right: 0;
 }
 
 .back {
@@ -576,11 +591,6 @@ function onReminderTimeChange(event: Event) {
   color: var(--text);
   text-align: left;
   cursor: pointer;
-}
-
-.head-spacer {
-  width: 62px;
-  flex: 0 0 62px;
 }
 
 .entry .text span {

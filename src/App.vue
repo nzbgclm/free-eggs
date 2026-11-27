@@ -795,7 +795,7 @@ main {
     position: fixed;
     left: 50%;
     right: auto;
-    bottom: calc(env(safe-area-inset-bottom) - 24px);
+    bottom: calc(env(safe-area-inset-bottom) - 8px);
     transform: translateX(-50%);
     z-index: 120;
     display: grid;

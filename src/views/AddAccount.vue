@@ -748,7 +748,8 @@ h2 {
     border: 0;
     border-radius: 0;
     box-shadow: none;
-    padding: 26px 18px 20px;
+    padding: calc(env(safe-area-inset-top) + 14px) 18px
+      calc(env(safe-area-inset-bottom) + 20px);
   }
 }
 </style>
