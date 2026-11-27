@@ -54,7 +54,7 @@ function isExpanded(provider: string) {
 }
 
 function toggleProvider(provider: string, count: number) {
-  if (count < 2) return;
+  if (count < 1) return;
   if (expandedProviders.has(provider)) {
     expandedProviders.delete(provider);
   } else {
@@ -63,7 +63,7 @@ function toggleProvider(provider: string, count: number) {
 }
 
 function visibleAccounts(group: { provider: string; accounts: AccountView[] }) {
-  return isExpanded(group.provider) ? group.accounts : group.accounts.slice(0, 1);
+  return isExpanded(group.provider) ? group.accounts : [];
 }
 
 function providerSummary(group: { provider: string; accounts: AccountView[] }) {
@@ -367,7 +367,7 @@ function detailTitle(account: AccountView) {
           </span>
           <span class="provider-summary">{{ providerSummary(group) }}</span>
           <svg
-            v-if="group.accounts.length > 1"
+            v-if="group.accounts.length > 0"
             class="chevron"
             viewBox="0 0 24 24"
             width="16"
@@ -382,7 +382,7 @@ function detailTitle(account: AccountView) {
             <polyline points="6 9 12 15 18 9" />
           </svg>
         </button>
-        <ul class="list">
+        <ul v-if="visibleAccounts(group).length > 0" class="list">
       <li
         v-for="account in visibleAccounts(group)"
         :key="`${account.provider}:${account.uid}`"
@@ -471,7 +471,7 @@ function detailTitle(account: AccountView) {
           @click="toggleProvider(group.provider, group.accounts.length)"
         >
           <span class="peek-grip" aria-hidden="true"></span>
-          展开其余 {{ group.accounts.length - 1 }} 个账号
+          展开 {{ group.accounts.length }} 个账号
         </button>
       </section>
     </div>
