@@ -606,7 +606,7 @@ h2 {
     transform: translateY(6px);
   }
 }
-</style>
+
 @media (max-width: 720px) {
   .backdrop {
     padding: 0;
@@ -622,3 +622,4 @@ h2 {
     padding: 26px 18px 20px;
   }
 }
+</style>

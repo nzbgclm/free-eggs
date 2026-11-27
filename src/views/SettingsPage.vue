@@ -809,7 +809,6 @@ h1 {
     background: #b4b4ba;
   }
 }
-</style>
 
 @media (max-width: 720px) {
   .settings {
@@ -845,3 +844,4 @@ h1 {
     padding: 16px 14px 28px;
   }
 }
+</style>

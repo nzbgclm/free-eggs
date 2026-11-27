@@ -603,7 +603,7 @@ main {
     transform: translate(-50%, 4px);
   }
 }
-</style>
+
 @media (max-width: 720px) {
   .app {
     padding: 0;
@@ -631,3 +631,4 @@ main {
     overflow-y: auto;
   }
 }
+</style>
