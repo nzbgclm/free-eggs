@@ -189,6 +189,24 @@ impl AuthManager {
             .and_then(|guard| guard.as_ref().map(|pending| pending.auth_url.clone()))
     }
 
+    /// 外部窗口（iOS 应用内 WKWebView）拦截到回调后，把 code 交给同一套
+    /// 换 token 流程；这里不依赖本地端口监听。
+    pub fn submit_code(&self, code: &str) -> Result<()> {
+        let guard = self
+            .pending
+            .lock()
+            .map_err(|_| anyhow!("登录状态锁不可用"))?;
+        let Some(pending) = guard.as_ref() else {
+            bail!("没有进行中的 CodeArts 登录");
+        };
+        let mut slot = pending
+            .code
+            .lock()
+            .map_err(|_| anyhow!("登录 code 槽不可用"))?;
+        *slot = Some(code.to_string());
+        Ok(())
+    }
+
     pub fn cancel(&self) {
         if let Ok(mut guard) = self.pending.lock() {
             *guard = None;

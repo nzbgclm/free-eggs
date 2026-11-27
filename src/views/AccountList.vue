@@ -8,6 +8,7 @@ import {
 import { maskId } from "../prefs";
 import workbuddyIcon from "../assets/workbuddy.png";
 import codeartsIcon from "../assets/codearts.png";
+import doubaoIcon from "../assets/doubao.png";
 
 const props = defineProps<{
   accounts: AccountView[];
@@ -29,10 +30,11 @@ const emit = defineEmits<{
   (e: "refresh-status", uid: string): void;
 }>();
 
-const PROVIDER_ORDER = ["workbuddy", "codearts"];
+const PROVIDER_ORDER = ["workbuddy", "codearts", "doubao"];
 const PROVIDER_NAMES: Record<string, string> = {
   workbuddy: "WorkBuddy",
   codearts: "CodeArts",
+  doubao: "豆包",
 };
 
 function providerName(provider: string) {
@@ -42,6 +44,7 @@ function providerName(provider: string) {
 const PROVIDER_ICONS: Record<string, string> = {
   workbuddy: workbuddyIcon,
   codearts: codeartsIcon,
+  doubao: doubaoIcon,
 };
 
 function providerIcon(provider: string) {

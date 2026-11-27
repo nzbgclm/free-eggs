@@ -227,7 +227,7 @@ function onReminderTimeChange(event: Event) {
 
 <template>
   <div class="settings" :class="{ embedded: props.embedded }">
-    <div v-if="props.mobile && subpage" class="subpage">
+    <div v-if="subpage" class="subpage">
       <header class="sub-head">
         <button class="back" aria-label="返回" @click="closeSubpage">
           <svg
@@ -397,7 +397,7 @@ function onReminderTimeChange(event: Event) {
 
     <p v-if="notice && !props.mobile" class="notice">{{ notice }}</p>
 
-    <button v-if="props.mobile" class="card entry" @click="openLogs">
+    <button class="card entry" @click="openLogs">
       <div class="text">
         <strong>签到日志</strong>
         <span>查看自动签到与一键签到的结果</span>
@@ -416,30 +416,6 @@ function onReminderTimeChange(event: Event) {
         <path d="M9 5l7 7-7 7" />
       </svg>
     </button>
-    <template v-else>
-      <div class="section-head">
-        <h2>签到日志</h2>
-        <button class="mini" :disabled="logsLoading" @click="loadLogs">
-          {{ logsLoading ? "读取中…" : "刷新" }}
-        </button>
-      </div>
-      <p v-if="logsError" class="notice err">{{ logsError }}</p>
-      <p v-else-if="logs.length === 0" class="empty">
-        还没有签到记录。开启每日自动签到后，结果会写在这里。
-      </p>
-      <ul v-else class="log-list">
-        <li v-for="(entry, index) in [...logs].reverse()" :key="index" class="log-row">
-          <span class="log-time">{{ logTime(entry.at) }}</span>
-          <span class="log-name">{{ entry.nickname || entry.uid.slice(0, 8) }}</span>
-          <span class="log-provider">{{ providerName(entry.provider) }}</span>
-          <span class="tag" :class="'outcome-' + entry.outcome">
-            {{ OUTCOME_LABELS[entry.outcome] ?? entry.outcome }}
-          </span>
-          <span v-if="entry.credit > 0" class="log-credit">+{{ entry.credit }}</span>
-        </li>
-      </ul>
-    </template>
-
     <button v-if="props.mobile" class="card entry" @click="openAbout">
       <div class="text">
         <strong>关于</strong>

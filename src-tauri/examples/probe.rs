@@ -14,12 +14,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use free_eggs_lib::model::{Account, Origin, mask};
 use free_eggs_lib::net;
-use free_eggs_lib::providers::codearts;
 use free_eggs_lib::providers::workbuddy as client;
 use free_eggs_lib::providers::workbuddy::model::{
     AuthPoll, AuthSession, CheckinStatus, ClaimReport, Profile, StatusReport,
 };
 use free_eggs_lib::providers::{self, Provider, ProviderCredential};
+use free_eggs_lib::providers::{codearts, doubao};
 use free_eggs_lib::store;
 use serde_json::Value;
 
@@ -93,6 +93,30 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow!("用法: probe codearts-balance <uid>"))?;
             cmd_codearts_balance(uid).await
         }
+        Some("doubao-login") => {
+            let path = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe doubao-login <cookie-file>"))?;
+            cmd_doubao_login(path).await
+        }
+        Some("doubao-status") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe doubao-status <uid>"))?;
+            cmd_doubao_status(uid).await
+        }
+        Some("doubao-credits") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe doubao-credits <uid>"))?;
+            cmd_doubao_credits(uid).await
+        }
+        Some("doubao-claim") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe doubao-claim <uid>"))?;
+            cmd_doubao_claim(uid).await
+        }
         _ => {
             print_usage();
             Ok(())
@@ -117,6 +141,12 @@ fn print_usage() {
     println!("  codearts-claim <uid>            领取 + 确认（未签到账号才有效）");
     println!("  codearts-balance <uid>          查询令牌余额（used / total / remaining）");
     println!("  codearts-credits <uid>          查询套餐积分剩余");
+    println!();
+    println!("豆包（Doubao）:");
+    println!("  doubao-login <cookie-file>      用 Cookie（0600 文件）验证并保存账号");
+    println!("  doubao-status <uid>             查询今日签到状态");
+    println!("  doubao-credits <uid>            查询活动赠送额度余额");
+    println!("  doubao-claim <uid>              领取 200 额度（按天幂等）");
 }
 
 // ---------- auth ----------
@@ -465,7 +495,9 @@ async fn cmd_codearts_claim(uid: &str) -> Result<()> {
 fn load_codearts_credential(uid: &str) -> Result<codearts::model::Credential> {
     match store::load_credential(Provider::CodeArts, uid).context("读取本机凭证失败")? {
         ProviderCredential::CodeArts(credential) => Ok(credential),
-        ProviderCredential::WorkBuddy(_) => bail!("本地凭证类型不是 CodeArts"),
+        ProviderCredential::WorkBuddy(_) | ProviderCredential::Doubao(_) => {
+            bail!("本地凭证类型不是 CodeArts")
+        }
     }
 }
 
@@ -567,6 +599,114 @@ fn print_claim_summary(report: &ClaimReport) {
     }
 }
 
+// ---------- 豆包 ----------
+
+async fn cmd_doubao_login(path: &str) -> Result<()> {
+    let cookie =
+        std::fs::read_to_string(path).with_context(|| format!("读取 Cookie 文件失败：{path}"))?;
+    let http = net::http_client()?;
+    let (uid, credential) = doubao::login(&http, &cookie)
+        .await
+        .context("豆包 Cookie 验证失败")?;
+    let now = now_ms();
+    let existing = store::find_account(Provider::Doubao, &uid)?;
+    let suffix: String = uid
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let account = Account {
+        uid: uid.clone(),
+        nickname: existing
+            .as_ref()
+            .map(|a| a.nickname.clone())
+            .unwrap_or_else(|| format!("豆包 {suffix}")),
+        uin: None,
+        domain: "doubao".to_string(),
+        provider: Provider::Doubao,
+        enabled: existing.as_ref().map(|a| a.enabled).unwrap_or(true),
+        note: existing.as_ref().and_then(|a| a.note.clone()),
+        origin: Origin::BrowserAuth,
+        created_at: existing.as_ref().map(|a| a.created_at).unwrap_or(now),
+        last_refresh_at: Some(now),
+        token_expires_at: None,
+        refresh_expires_at: None,
+    };
+    store::save_credential(
+        Provider::Doubao,
+        &uid,
+        &ProviderCredential::Doubao(credential.clone()),
+    )?;
+    store::upsert_account(account)?;
+    println!("=== doubao login ===\nuid={uid}");
+    println!("凭证（已打码）: {credential:?}");
+    println!("已保存到 {}", store::credentials_path().display());
+    println!("下一步: probe doubao-status {uid}");
+    Ok(())
+}
+
+async fn cmd_doubao_status(uid: &str) -> Result<()> {
+    let account = store::find_account(Provider::Doubao, uid)?
+        .ok_or_else(|| anyhow!("本地没有 doubao uid={uid} 的账号；请先运行 probe doubao-login"))?;
+    let http = net::http_client()?;
+    let credential = load_doubao_credential(uid)?;
+    let report = providers::status(&http, &account, &ProviderCredential::Doubao(credential))
+        .await
+        .context("调用豆包状态接口失败")?;
+    println!(
+        "=== doubao status ===\nHTTP {}  endpoint={}  domain={}  ok={}",
+        report.http_status, report.endpoint, report.domain, report.ok
+    );
+    print_attempts(&report);
+    println!("--- data 全字段（已打码）---");
+    println!("{}", pretty(&client::redact(&report.data)));
+    println!("--- 解析摘要 ---");
+    print_status_summary(&report);
+    Ok(())
+}
+
+async fn cmd_doubao_credits(uid: &str) -> Result<()> {
+    let http = net::http_client()?;
+    let credential = load_doubao_credential(uid)?;
+    let credits = doubao::protocol::credits(&http, &credential)
+        .await
+        .context("查询豆包额度失败")?;
+    println!(
+        "=== doubao credits ===\nremaining={} total={}",
+        credits.remaining, credits.total
+    );
+    Ok(())
+}
+
+async fn cmd_doubao_claim(uid: &str) -> Result<()> {
+    let account = store::find_account(Provider::Doubao, uid)?
+        .ok_or_else(|| anyhow!("本地没有 doubao uid={uid} 的账号；请先运行 probe doubao-login"))?;
+    let http = net::http_client()?;
+    let credential = load_doubao_credential(uid)?;
+    let report = providers::claim(&http, &account, &ProviderCredential::Doubao(credential))
+        .await
+        .context("调用豆包领取接口失败")?;
+    println!(
+        "=== doubao claim ===\nHTTP {}  endpoint={}  domain={}  ok={}",
+        report.http_status, report.endpoint, report.domain, report.ok
+    );
+    print_attempts_claim(&report);
+    print_claim_summary(&report);
+    println!("--- data 全字段（已打码）---");
+    println!("{}", pretty(&client::redact(&report.data)));
+    Ok(())
+}
+
+fn load_doubao_credential(uid: &str) -> Result<doubao::model::Credential> {
+    match store::load_credential(Provider::Doubao, uid).context("读取本机凭证失败")? {
+        ProviderCredential::Doubao(credential) => Ok(credential),
+        _ => bail!("本地凭证类型不是豆包"),
+    }
+}
+
 // ---------- 共用 ----------
 
 fn print_attempts(report: &StatusReport) {
@@ -597,7 +737,9 @@ fn load_account(uid: &str) -> Result<Account> {
 fn load_credential(uid: &str) -> Result<free_eggs_lib::providers::workbuddy::model::Credential> {
     match store::load_credential(Provider::WorkBuddy, uid).context("读取本机凭证失败")? {
         ProviderCredential::WorkBuddy(credential) => Ok(credential),
-        ProviderCredential::CodeArts(_) => bail!("本地凭证类型不是 WorkBuddy"),
+        ProviderCredential::CodeArts(_) | ProviderCredential::Doubao(_) => {
+            bail!("本地凭证类型不是 WorkBuddy")
+        }
     }
 }
 

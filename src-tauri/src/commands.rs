@@ -5,11 +5,11 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::model::{Account, AccountView, AuthProgress, StartAuth};
+use crate::model::{Account, AccountView, AuthProgress, Origin, StartAuth};
 use crate::net;
 use crate::providers::{
     self, Provider, ProviderCredential,
@@ -39,12 +39,14 @@ impl CommandError {
 impl From<anyhow::Error> for CommandError {
     fn from(err: anyhow::Error) -> Self {
         let message = format!("{err:#}");
-        let kind =
-            if message.contains("HTTP") || message.contains("GET ") || message.contains("POST ") {
-                "network"
-            } else {
-                "error"
-            };
+        let kind = if message.contains("登录已过期") {
+            "auth_expired"
+        } else if message.contains("HTTP") || message.contains("GET ") || message.contains("POST ")
+        {
+            "network"
+        } else {
+            "error"
+        };
         CommandError::new(kind, message)
     }
 }
@@ -62,7 +64,9 @@ pub fn list_accounts() -> Result<Vec<AccountView>, CommandError> {
     Ok(accounts
         .into_iter()
         .map(|account| AccountView {
-            has_credential: account.token_expires_at.is_some(),
+            // 豆包凭证没有过期时间；其他供应商仍以 token 过期时间判断。
+            has_credential: account.token_expires_at.is_some()
+                || account.provider == Provider::Doubao,
             account,
         })
         .collect())
@@ -96,8 +100,17 @@ pub async fn begin_add_account(
     let mut start = match provider {
         Provider::WorkBuddy => auth::begin(manager.inner(), expected_uid).await?,
         Provider::CodeArts => codearts.inner().begin().await?,
+        Provider::Doubao => {
+            return Err(CommandError::new(
+                "unsupported",
+                "豆包使用 Cookie 授权，请粘贴 Cookie 添加",
+            ));
+        }
     };
-    if !start.resumed {
+    // iOS 上 CodeArts 需要留在应用内完成回调；交给前端打开 WebView 窗口，
+    // 不能把用户丢到 Safari（本地回调端口在后台不可靠）。
+    let auto_open = !(cfg!(target_os = "ios") && provider == Provider::CodeArts);
+    if !start.resumed && auto_open {
         // 自动打开失败不致命：前端仍会展示链接与「打开浏览器」按钮。
         start.opened = app
             .opener()
@@ -323,6 +336,12 @@ pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
                 .ok()
                 .and_then(|(credits, _)| credits.remaining)
         }
+        (Provider::Doubao, ProviderCredential::Doubao(cred)) => {
+            providers::doubao::credits(&http, cred)
+                .await
+                .ok()
+                .map(|credits| credits.remaining)
+        }
         _ => None,
     };
     Ok(CheckinView {
@@ -373,6 +392,283 @@ pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
         message,
         http_status: report.http_status,
     })
+}
+
+// ---------- 豆包 Cookie 授权 ----------
+
+/// 用一条已登录的豆包 Cookie 验证并添加账号。
+#[tauri::command]
+pub async fn add_doubao_account(cookie: String) -> Result<AccountView, CommandError> {
+    register_doubao_account(&cookie).await
+}
+
+pub(crate) async fn register_doubao_account(cookie: &str) -> Result<AccountView, CommandError> {
+    let http = net::http_client()?;
+    let (uid, credential) = providers::doubao::login(&http, cookie).await?;
+    let now = auth::now_ms();
+    let existing = store::find_account(Provider::Doubao, &uid)?;
+    let nickname = existing
+        .as_ref()
+        .map(|account| account.nickname.clone())
+        .unwrap_or_else(|| {
+            let suffix: String = uid
+                .chars()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            format!("豆包 {suffix}")
+        });
+    let account = Account {
+        uid: uid.clone(),
+        nickname,
+        uin: None,
+        domain: "doubao".to_string(),
+        provider: Provider::Doubao,
+        enabled: true,
+        note: existing.as_ref().and_then(|account| account.note.clone()),
+        origin: Origin::BrowserAuth,
+        created_at: existing
+            .as_ref()
+            .map(|account| account.created_at)
+            .unwrap_or(now),
+        last_refresh_at: Some(now),
+        token_expires_at: None,
+        refresh_expires_at: None,
+    };
+    store::save_credential(
+        Provider::Doubao,
+        &uid,
+        &ProviderCredential::Doubao(credential),
+    )?;
+    store::upsert_account(account.clone())?;
+    Ok(AccountView {
+        has_credential: true,
+        account,
+    })
+}
+
+static DOUBAO_LOGIN_ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn doubao_log(message: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/freeeggs-doubao.log")
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
+/// 打开豆包登录窗口；登录态出现 Cookie 后自动建账号并关闭窗口。
+#[tauri::command]
+pub fn open_doubao_login(app: AppHandle) -> Result<(), CommandError> {
+    use std::sync::atomic::Ordering;
+    // 每次点击都开新会话：旧窗口关掉、旧轮询任务凭 attempt 号自动失效，
+    // 避免“重新打开”后还被上一轮的失败事件覆盖。
+    let attempt = DOUBAO_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst) + 1;
+    doubao_log(&format!("open: attempt={attempt} incognito"));
+    if let Some(window) = app.get_webview_window("doubao-login") {
+        let _ = window.close();
+    }
+    let mut opened = None;
+    let mut last_error = String::new();
+    for _ in 0..6 {
+        let url: tauri::Url = "https://www.doubao.com/chat/"
+            .parse()
+            .map_err(|err| CommandError::new("window", format!("无效的豆包地址：{err}")))?;
+        match WebviewWindowBuilder::new(&app, "doubao-login", WebviewUrl::External(url))
+            .title("登录豆包")
+            .inner_size(460.0, 720.0)
+            .min_inner_size(360.0, 600.0)
+            .build()
+        {
+            Ok(window) => {
+                opened = Some(window);
+                break;
+            }
+            Err(err) => {
+                last_error = err.to_string();
+                // 旧窗口的关闭是异步的；等事件循环回收 label 后再试，避免
+                // "a webview with label `doubao-login` already exists"。
+                std::thread::sleep(std::time::Duration::from_millis(180));
+            }
+        }
+    }
+    let window = opened.ok_or_else(|| {
+        CommandError::new("window", format!("打开豆包登录窗口失败：{last_error}"))
+    })?;
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // 无痕模式在 macOS 上仍可能复用 WKWebView 的 Cookie 存储；
+        // 先删掉豆包域的 Cookie 再刷新，保证每次都是未登录的登录页。
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let _ = window.show();
+        let _ = window.set_focus();
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            if DOUBAO_LOGIN_ATTEMPT.load(Ordering::SeqCst) != attempt {
+                return;
+            }
+            if app2.get_webview_window("doubao-login").is_none() {
+                doubao_log("window gone");
+                let _ = app2.emit("doubao-login-failed", "登录窗口已关闭");
+                return;
+            }
+            let cookies = match window.cookies() {
+                Ok(cookies) => cookies,
+                Err(err) => {
+                    doubao_log(&format!("cookie error: {err}"));
+                    continue;
+                }
+            };
+            doubao_log(&format!(
+                "cookies={} names={:?}",
+                cookies.len(),
+                cookies
+                    .iter()
+                    .map(|cookie| cookie.name())
+                    .collect::<Vec<_>>()
+            ));
+            let has_session = cookies.iter().any(|cookie| cookie.name() == "sessionid");
+            let has_sids = cookies.iter().any(|cookie| cookie.name() == "multi_sids");
+            if !has_session || !has_sids {
+                continue;
+            }
+            let header = cookies
+                .iter()
+                .filter(|cookie| {
+                    cookie
+                        .domain()
+                        .is_none_or(|domain| domain.contains("doubao.com"))
+                })
+                .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            doubao_log("register start");
+            match register_doubao_account(&header).await {
+                Ok(view) => {
+                    doubao_log(&format!("register ok: {}", view.account.uid));
+                    if DOUBAO_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
+                        let _ = app2.emit("doubao-added", &view);
+                    }
+                }
+                Err(err) => {
+                    doubao_log(&format!("register error: {}", err.message));
+                    if DOUBAO_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
+                        let _ = app2.emit("doubao-login-failed", err.message);
+                    }
+                }
+            }
+            let _ = window.close();
+            return;
+        }
+        if DOUBAO_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
+            let _ = app2.emit("doubao-login-failed", "登录超时，请重试");
+        }
+        let _ = window.close();
+    });
+    Ok(())
+}
+
+/// iOS：用应用内 WKWebView 打开华为授权页，并在跳转到
+/// `127.0.0.1:<port>/oauth/callback` 时截获 code 交给 AuthManager。
+/// 不把 code 交给本地 HTTP server，避免 App 切后台后端口失效。
+#[tauri::command]
+pub fn open_codearts_login(
+    app: AppHandle,
+    codearts: State<'_, CodeArtsAuth>,
+    url: String,
+) -> Result<(), CommandError> {
+    let pending = codearts
+        .inner()
+        .pending_url()
+        .ok_or_else(|| CommandError::new("auth", "没有进行中的 CodeArts 登录"))?;
+    if pending != url {
+        return Err(CommandError::new("auth", "授权链接与当前会话不匹配"));
+    }
+    if let Some(window) = app.get_webview_window("codearts-login") {
+        let _ = window.close();
+    }
+    let target: tauri::Url = url
+        .parse()
+        .map_err(|err| CommandError::new("window", format!("无效的授权地址：{err}")))?;
+    let mut opened = None;
+    let mut last_error = String::new();
+    for _ in 0..6 {
+        let callback_handle = app.clone();
+        match WebviewWindowBuilder::new(
+            &app,
+            "codearts-login",
+            WebviewUrl::External(target.clone()),
+        )
+        .title("登录 CodeArts")
+        .inner_size(430.0, 740.0)
+        .min_inner_size(360.0, 600.0)
+        .on_navigation(move |url| {
+            if url.host_str() == Some("127.0.0.1") && url.path() == "/oauth/callback" {
+                if let Some((_, code)) = url.query_pairs().find(|(key, _)| key == "code") {
+                    let manager = callback_handle.state::<CodeArtsAuth>();
+                    let _ = manager.submit_code(&code);
+                }
+                let closer = callback_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    if let Some(window) = closer.get_webview_window("codearts-login") {
+                        let _ = window.close();
+                    }
+                });
+                return false;
+            }
+            true
+        })
+        .build()
+        {
+            Ok(window) => {
+                opened = Some(window);
+                break;
+            }
+            Err(err) => {
+                last_error = err.to_string();
+                std::thread::sleep(std::time::Duration::from_millis(180));
+            }
+        }
+    }
+    let window = opened.ok_or_else(|| {
+        CommandError::new(
+            "window",
+            format!("打开 CodeArts 登录窗口失败：{last_error}"),
+        )
+    })?;
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_codearts_login(
+    app: AppHandle,
+    codearts: State<'_, CodeArtsAuth>,
+) -> Result<(), CommandError> {
+    if let Some(window) = app.get_webview_window("codearts-login") {
+        let _ = window.close();
+    }
+    codearts.inner().cancel();
+    Ok(())
+}
+
+/// 关闭豆包登录窗口（取消）。
+#[tauri::command]
+pub fn close_doubao_login(app: AppHandle) -> Result<(), CommandError> {
+    use std::sync::atomic::Ordering;
+    DOUBAO_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("doubao-login") {
+        let _ = window.close();
+    }
+    Ok(())
 }
 
 // ---------- 批量签到 ----------

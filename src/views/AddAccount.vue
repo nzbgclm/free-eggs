@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import workbuddyIcon from "../assets/workbuddy.png";
 import codeartsIcon from "../assets/codearts.png";
+import doubaoIcon from "../assets/doubao.png";
 import {
   api,
   errorMessage,
@@ -10,25 +12,33 @@ import {
   type StartAuth,
 } from "../api";
 
-const props = defineProps<{
-  initial?: StartAuth | null;
-  expectedUid?: string | null;
-  provider?: string;
-  allowCodeArts?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    initial?: StartAuth | null;
+    expectedUid?: string | null;
+    provider?: string;
+    allowCodeArts?: boolean;
+    ios?: boolean;
+  }>(),
+  { allowCodeArts: true },
+);
 
 const selected = ref(props.provider ?? "");
 const provider = computed(() => selected.value || "workbuddy");
-const providerLabel = computed(() =>
-  provider.value === "codearts" ? "CodeArts" : "WorkBuddy",
-);
+const providerLabel = computed(() => {
+  if (provider.value === "codearts") return "CodeArts";
+  if (provider.value === "doubao") return "豆包";
+  return "WorkBuddy";
+});
 const isCodeArts = computed(() => provider.value === "codearts");
 const loginHint = computed(() =>
   isCodeArts.value
     ? "会在浏览器里打开华为云登录页（手机号 + 验证码或扫码）；登录完成后浏览器会回到华为云页面，App 自动继续。"
     : "在浏览器里登录你的 WorkBuddy 账号，完成后这里会自动继续。",
 );
-const openLabel = computed(() => "打开浏览器");
+const openLabel = computed(() =>
+  props.ios && isCodeArts.value ? "打开登录窗口" : "打开浏览器",
+);
 const waitingLabel = computed(() =>
   isCodeArts.value ? "等待华为云登录…" : "等待浏览器登录…",
 );
@@ -38,9 +48,18 @@ const emit = defineEmits<{
 }>();
 
 const start = ref<StartAuth | null>(props.initial ?? null);
-const phase = ref<"choosing" | "starting" | "waiting" | "done" | "expired" | "error">(
-  "starting",
-);
+const phase = ref<
+  | "choosing"
+  | "starting"
+  | "waiting"
+  | "doubao"
+  | "cookie"
+  | "done"
+  | "expired"
+  | "error"
+>("starting");
+const cookieText = ref("");
+const cookieBusy = ref(false);
 const account = ref<Account | null>(null);
 const error = ref("");
 const note = ref("");
@@ -67,13 +86,19 @@ let clockTimer: number | undefined;
 let closeTimer: number | undefined;
 let copiedTimer: number | undefined;
 
+let unlisteners: UnlistenFn[] = [];
+
 onMounted(() => {
+  void setupDoubaoListeners();
   clockTimer = window.setInterval(() => {
     now.value = Date.now();
   }, 1000);
   if (start.value) {
     phase.value = "waiting";
     beginPolling();
+  } else if (selected.value === "doubao") {
+    if (props.ios) phase.value = "cookie";
+    else void startDoubaoLogin();
   } else if (selected.value) {
     void begin();
   } else {
@@ -83,6 +108,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopTimers();
+  for (const release of unlisteners) release();
+  unlisteners = [];
+  if (phase.value === "doubao") void api.closeDoubaoLogin().catch(() => {});
 });
 
 function stopTimers() {
@@ -95,7 +123,75 @@ function stopTimers() {
 
 function choose(value: string) {
   selected.value = value;
+  error.value = "";
+  if (value === "doubao") {
+    if (props.ios) {
+      phase.value = "cookie";
+      return;
+    }
+    void startDoubaoLogin();
+    return;
+  }
   void begin();
+}
+
+async function setupDoubaoListeners() {
+  unlisteners.push(
+    await listen<Account>("doubao-added", (event) => {
+      account.value = event.payload;
+      phase.value = "done";
+      stopTimers();
+      window.setTimeout(() => emit("done", event.payload, false), 800);
+    }),
+  );
+  unlisteners.push(
+    await listen<string>("doubao-login-failed", (event) => {
+      if (phase.value !== "doubao") return;
+      error.value = event.payload || "豆包登录未完成";
+    }),
+  );
+}
+
+async function startDoubaoLogin() {
+  if (props.ios) {
+    phase.value = "cookie";
+    return;
+  }
+  phase.value = "doubao";
+  error.value = "";
+  try {
+    await api.openDoubaoLogin();
+  } catch (err) {
+    error.value = errorMessage(err);
+  }
+}
+
+async function cancelDoubao() {
+  try {
+    await api.closeDoubaoLogin();
+  } catch {
+    // 窗口可能已经关了。
+  }
+  phase.value = "choosing";
+  selected.value = "";
+  error.value = "";
+}
+
+async function addDoubao() {
+  const cookie = cookieText.value.trim();
+  if (!cookie || cookieBusy.value) return;
+  cookieBusy.value = true;
+  error.value = "";
+  try {
+    const view = await api.addDoubaoAccount(cookie);
+    account.value = view;
+    phase.value = "done";
+    window.setTimeout(() => emit("done", view, false), 700);
+  } catch (err) {
+    error.value = errorMessage(err);
+  } finally {
+    cookieBusy.value = false;
+  }
 }
 
 async function begin() {
@@ -107,6 +203,12 @@ async function begin() {
     now.value = Date.now();
     phase.value = "waiting";
     beginPolling();
+    if (props.ios && isCodeArts.value) {
+      // iOS 不能把用户丢到 Safari：本地回调端口在后台会被挂起。
+      void api.openCodeArtsLogin(s.auth_url).catch((err) => {
+        note.value = errorMessage(err);
+      });
+    }
   } catch (err) {
     phase.value = "error";
     error.value = errorMessage(err);
@@ -137,6 +239,9 @@ async function pollOnce() {
     } else if (res.status === "done") {
       account.value = res.account;
       phase.value = "done";
+      if (props.ios && isCodeArts.value) {
+        void api.closeCodeArtsLogin().catch(() => {});
+      }
       stopTimers();
       clockTimer = window.setInterval(() => (now.value = Date.now()), 1000);
       closeTimer = window.setTimeout(() => {
@@ -170,6 +275,10 @@ function stopPolling() {
 
 async function openBrowser() {
   try {
+    if (props.ios && isCodeArts.value && start.value) {
+      await api.openCodeArtsLogin(start.value.auth_url);
+      return;
+    }
     await api.openPendingAuth(provider.value);
   } catch (err) {
     note.value = errorMessage(err);
@@ -212,6 +321,9 @@ async function cancelLogin() {
       // 忽略：即使后端取消失败，也回到供应商列表。
     }
   }
+  if (props.ios && isCodeArts.value) {
+    void api.closeCodeArtsLogin().catch(() => {});
+  }
   start.value = null;
   selected.value = "";
   polls.value = 0;
@@ -224,6 +336,15 @@ async function cancelLogin() {
 
 async function back() {
   // 正在登录时，返回只取消当前登录并停留在添加页，不关闭整个页面。
+  if (phase.value === "doubao") {
+    await cancelDoubao();
+    return;
+  }
+  if (phase.value === "cookie") {
+    phase.value = "choosing";
+    selected.value = "";
+    return;
+  }
   if (phase.value === "waiting" || phase.value === "starting" || phase.value === "expired" || phase.value === "error") {
     await cancelLogin();
     return;
@@ -244,6 +365,12 @@ async function close() {
     } catch {
       // 不影响关闭。
     }
+  }
+  if (phase.value === "doubao") {
+    void api.closeDoubaoLogin().catch(() => {});
+  }
+  if (props.ios && isCodeArts.value) {
+    void api.closeCodeArtsLogin().catch(() => {});
   }
   emit("close");
 }
@@ -320,6 +447,84 @@ async function close() {
             <path d="M9 6l6 6-6 6" />
           </svg>
         </button>
+        <button class="choose-card" @click="choose('doubao')">
+          <img :src="doubaoIcon" alt="" class="choose-icon" />
+          <span class="choose-text">
+            <strong>豆包</strong>
+            <span>登录豆包，每日签到 200 额度</span>
+          </span>
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            class="choose-chevron"
+            aria-hidden="true"
+          >
+            <path d="M9 6l6 6-6 6" />
+          </svg>
+        </button>
+      </div>
+
+      <div v-else-if="phase === 'doubao'" class="cookie">
+        <p class="lead">
+          已打开豆包登录窗口：在弹窗里登录后会自动读取登录态并添加账号，不需要手动复制
+          Cookie。
+        </p>
+        <div class="wait">
+          <span class="spinner small" aria-hidden="true"></span>
+          <div>
+            <strong>等待豆包登录…</strong>
+            <p>如果窗口被关掉，可以重新打开；登录成功后本页会自动完成。</p>
+          </div>
+        </div>
+        <div v-if="error" class="notice bad">{{ error }}</div>
+        <div class="cookie-actions">
+          <button v-if="!props.ios" class="ghost" @click="phase = 'cookie'">
+            改用粘贴 Cookie
+          </button>
+          <button class="ghost" @click="cancelDoubao">取消</button>
+          <button v-if="!props.ios" class="primary" @click="startDoubaoLogin">
+            重新打开登录窗口
+          </button>
+        </div>
+      </div>
+
+      <div v-else-if="phase === 'cookie'" class="cookie">
+        <p class="lead">
+          <template v-if="props.ios">
+            在电脑上登录 doubao.com，打开开发者工具 → Network → 任一 doubao.com
+            请求 → 复制请求头里的 Cookie 整段粘贴到这里。iPhone 上无法直接登录豆包网页版。
+          </template>
+          <template v-else>
+            也可以手动粘贴：在浏览器登录 doubao.com 后，复制请求头里的 Cookie；只保存在本机
+            0600 文件，不会上传。
+          </template>
+        </p>
+        <textarea
+          v-model="cookieText"
+          class="cookie-input"
+          rows="5"
+          placeholder="sessionid=...; sid_tt=...; multi_sids=..."
+          spellcheck="false"
+        ></textarea>
+        <p class="url-hint">
+          至少包含 sessionid、sid_tt、multi_sids 三项；Cookie 会过期，失效后重新粘贴即可。
+        </p>
+        <div v-if="error" class="notice bad">{{ error }}</div>
+        <div class="cookie-actions">
+          <button class="ghost" @click="back">返回</button>
+          <button
+            class="primary"
+            :disabled="cookieBusy || !cookieText.trim()"
+            @click="addDoubao"
+          >
+            {{ cookieBusy ? "正在验证…" : "验证并添加" }}
+          </button>
+        </div>
       </div>
 
       <div v-else-if="phase === 'starting'" class="starting">
@@ -390,7 +595,10 @@ async function close() {
         </div>
       </template>
 
-      <footer v-if="phase !== 'choosing' && phase !== 'done'" class="foot">
+      <footer
+        v-if="phase !== 'choosing' && phase !== 'cookie' && phase !== 'doubao' && phase !== 'done'"
+        class="foot"
+      >
         <button class="ghost" @click="cancelLogin">
           {{ phase === "waiting" || phase === "starting" ? "取消登录" : "重新填写" }}
         </button>
@@ -751,5 +959,26 @@ h2 {
     padding: calc(env(safe-area-inset-top) + 14px) 18px
       calc(env(safe-area-inset-bottom) + 20px);
   }
+}
+.cookie-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 120px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  resize: vertical;
+}
+
+.cookie-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
 }
 </style>

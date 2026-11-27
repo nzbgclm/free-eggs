@@ -5,6 +5,7 @@
 //! 通用结果，不出现 `if provider == "..."` 的协议分支。
 
 pub mod codearts;
+pub mod doubao;
 pub mod workbuddy;
 
 use anyhow::Result;
@@ -24,6 +25,8 @@ pub enum Provider {
     WorkBuddy,
     #[serde(rename = "codearts")]
     CodeArts,
+    #[serde(rename = "doubao")]
+    Doubao,
 }
 
 impl Provider {
@@ -32,6 +35,7 @@ impl Provider {
         match value {
             "" | "workbuddy" => Some(Self::WorkBuddy),
             "codearts" => Some(Self::CodeArts),
+            "doubao" => Some(Self::Doubao),
             _ => None,
         }
     }
@@ -40,6 +44,7 @@ impl Provider {
         match self {
             Self::WorkBuddy => "workbuddy",
             Self::CodeArts => "codearts",
+            Self::Doubao => "doubao",
         }
     }
 
@@ -58,6 +63,13 @@ impl Provider {
                 shows_streak: false,
                 shows_credit: true,
                 browser_auth: true,
+            },
+            Self::Doubao => Capabilities {
+                can_query_status: true,
+                can_claim: true,
+                shows_streak: false,
+                shows_credit: true,
+                browser_auth: false,
             },
         }
     }
@@ -82,6 +94,8 @@ pub enum ProviderCredential {
     WorkBuddy(workbuddy::model::Credential),
     #[serde(rename = "codearts")]
     CodeArts(codearts::model::Credential),
+    #[serde(rename = "doubao")]
+    Doubao(doubao::model::Credential),
 }
 
 impl ProviderCredential {
@@ -89,6 +103,7 @@ impl ProviderCredential {
         match self {
             Self::WorkBuddy(_) => Provider::WorkBuddy,
             Self::CodeArts(_) => Provider::CodeArts,
+            Self::Doubao(_) => Provider::Doubao,
         }
     }
 
@@ -97,6 +112,7 @@ impl ProviderCredential {
         match self {
             Self::WorkBuddy(credential) => Some(credential.token_expires_at),
             Self::CodeArts(credential) => Some(credential.expires_at),
+            Self::Doubao(_) => None,
         }
     }
 }
@@ -106,6 +122,7 @@ impl std::fmt::Debug for ProviderCredential {
         match self {
             Self::WorkBuddy(credential) => f.debug_tuple("WorkBuddy").field(credential).finish(),
             Self::CodeArts(credential) => f.debug_tuple("CodeArts").field(credential).finish(),
+            Self::Doubao(credential) => f.debug_tuple("Doubao").field(credential).finish(),
         }
     }
 }
@@ -126,6 +143,9 @@ pub async fn status(
         (Provider::CodeArts, ProviderCredential::CodeArts(credential)) => {
             codearts::status(client, account, credential).await
         }
+        (Provider::Doubao, ProviderCredential::Doubao(credential)) => {
+            doubao::status(client, account, credential).await
+        }
         (provider, credential) => Err(anyhow::anyhow!(
             "账号供应商 {} 与凭证类型 {} 不一致",
             provider.as_str(),
@@ -145,6 +165,9 @@ pub async fn claim(
         }
         (Provider::CodeArts, ProviderCredential::CodeArts(credential)) => {
             codearts::claim(client, account, credential).await
+        }
+        (Provider::Doubao, ProviderCredential::Doubao(credential)) => {
+            doubao::claim(client, account, credential).await
         }
         (provider, credential) => Err(anyhow::anyhow!(
             "账号供应商 {} 与凭证类型 {} 不一致",

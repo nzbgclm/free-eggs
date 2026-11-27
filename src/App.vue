@@ -469,7 +469,7 @@ async function saveNote(uid: string, note: string | null) {
       v-if="showAdd"
       :provider="addProvider"
       :initial="initialAuth"
-      :allow-code-arts="!isIOS"
+      :ios="isIOS"
       :expected-uid="expectedUid"
       @close="showAdd = false"
       @done="onAdded"

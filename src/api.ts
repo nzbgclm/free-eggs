@@ -109,12 +109,19 @@ export const api = {
     expectedUid: string | null = null,
     provider = "workbuddy",
   ) => invoke<StartAuth>("begin_add_account", { provider, expectedUid }),
+  addDoubaoAccount: (cookie: string) =>
+    invoke<AccountView>("add_doubao_account", { cookie }),
+  openDoubaoLogin: () => invoke<void>("open_doubao_login"),
+  closeDoubaoLogin: () => invoke<void>("close_doubao_login"),
   pollAddAccount: (provider = "workbuddy") =>
     invoke<AuthProgress>("poll_add_account", { provider }),
   cancelAddAccount: (provider = "workbuddy") =>
     invoke<void>("cancel_add_account", { provider }),
   openPendingAuth: (provider = "workbuddy") =>
     invoke<void>("open_pending_auth", { provider }),
+  openCodeArtsLogin: (url: string) =>
+    invoke<void>("open_codearts_login", { url }),
+  closeCodeArtsLogin: () => invoke<void>("close_codearts_login"),
   deleteAccount: (uid: string) => invoke<void>("delete_account", { uid }),
   setAccountEnabled: (uid: string, enabled: boolean) =>
     invoke<void>("set_account_enabled", { uid, enabled }),
