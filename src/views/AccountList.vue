@@ -125,6 +125,12 @@ function claimLabel(uid: string): string {
   return "立即签到";
 }
 
+function showClaim(uid: string): boolean {
+  const view = readyView(uid);
+  if (!view) return false;
+  return props.claiming.has(uid) || (view.active && !view.checkedIn);
+}
+
 function claimDisabled(uid: string): boolean {
   const view = readyView(uid);
   if (!view || view.checkedIn || !view.active) return true;
@@ -344,7 +350,7 @@ function detailTitle(account: AccountView) {
 
         <div class="actions">
           <button
-            v-if="readyView(account.uid)"
+            v-if="showClaim(account.uid)"
             class="claim"
             :disabled="claimDisabled(account.uid)"
             @click="emit('claim', account)"
@@ -829,7 +835,7 @@ h1 {
     opacity: 0.3;
   }
 }
-</style>
+
 @media (max-width: 720px) {
   .bar {
     flex-direction: column;
@@ -857,3 +863,4 @@ h1 {
     order: -1;
   }
 }
+</style>

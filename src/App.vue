@@ -299,7 +299,7 @@ async function saveNote(uid: string, note: string | null) {
         </div>
       </div>
       <div class="top-actions">
-        <div class="stage">M2 · 自动签到</div>
+        <div class="stage">{{ isIOS ? "M-iOS · 模拟器预览" : "M2 · 自动签到" }}</div>
         <button class="gear" title="设置" aria-label="设置" @click="openSettings">
           <svg
             viewBox="0 0 24 24"
