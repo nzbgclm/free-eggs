@@ -1,12 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import {
-  api,
   type AccountView,
   type CheckinState,
   type CheckinView,
-  type ScheduleStatus,
-  type SignLogEntry,
 } from "../api";
 
 const props = defineProps<{
@@ -15,13 +12,11 @@ const props = defineProps<{
   claiming: Set<string>;
   refreshing?: boolean;
   claimingAll?: boolean;
-  schedule?: ScheduleStatus | null;
 }>();
 const emit = defineEmits<{
   (e: "add"): void;
   (e: "refresh"): void;
   (e: "claim-all"): void;
-  (e: "toggle-schedule"): void;
   (e: "reauth", uid: string): void;
   (e: "toggle", account: AccountView): void;
   (e: "remove", account: AccountView): void;
@@ -29,43 +24,6 @@ const emit = defineEmits<{
   (e: "claim", account: AccountView): void;
   (e: "refresh-status", uid: string): void;
 }>();
-
-const logsOpen = ref(false);
-const logsLoading = ref(false);
-const logs = ref<SignLogEntry[]>([]);
-const logsError = ref("");
-
-const OUTCOME_LABELS: Record<string, string> = {
-  success: "签到成功",
-  already: "今日已签",
-  inactive: "活动未开放",
-  auth_expired: "需重新授权",
-  rate_limited: "触发限流",
-  network_error: "网络错误",
-  failed: "失败",
-};
-
-async function openLogs() {
-  logsOpen.value = true;
-  logsLoading.value = true;
-  logsError.value = "";
-  try {
-    logs.value = await api.listSignLogs(200);
-  } catch (err) {
-    logsError.value = String(err);
-  } finally {
-    logsLoading.value = false;
-  }
-}
-
-function logTime(ms: number) {
-  return new Date(ms).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 const PROVIDER_ORDER = ["workbuddy", "codearts"];
 const PROVIDER_NAMES: Record<string, string> = {
@@ -382,210 +340,12 @@ function detailTitle(account: AccountView) {
       </section>
     </div>
 
-    <footer class="foot">
-      <div class="auto-row">
-        <button
-          class="switch"
-          :class="{ on: props.schedule?.installed }"
-          role="switch"
-          :aria-checked="Boolean(props.schedule?.installed)"
-          @click="emit('toggle-schedule')"
-        >
-          <span class="knob"></span>
-        </button>
-        <div class="auto-text">
-          <strong>每日自动签到</strong>
-          <span v-if="props.schedule?.installed">已开启 · 06:00 / 07:30 / 09:00</span>
-          <span v-else>关闭 · 只能手动签到</span>
-        </div>
-      </div>
-      <button class="mini logs-btn" @click="openLogs">签到日志</button>
-    </footer>
 
-    <div v-if="logsOpen" class="overlay" @click.self="logsOpen = false">
-      <div class="modal">
-        <header class="modal-head">
-          <h2>签到日志</h2>
-          <button class="close" aria-label="关闭" @click="logsOpen = false">×</button>
-        </header>
-        <p v-if="logsLoading" class="modal-hint">读取中…</p>
-        <p v-else-if="logsError" class="modal-hint err">{{ logsError }}</p>
-        <p v-else-if="logs.length === 0" class="modal-hint">
-          还没有自动签到的记录。开启每日自动签到后，结果会写在这里。
-        </p>
-        <ul v-else class="log-list">
-          <li v-for="(entry, index) in [...logs].reverse()" :key="index" class="log-row">
-            <span class="log-time">{{ logTime(entry.at) }}</span>
-            <span class="log-name">{{ entry.nickname || entry.uid.slice(0, 8) }}</span>
-            <span class="log-provider">{{ providerName(entry.provider) }}</span>
-            <span class="tag" :class="'outcome-' + entry.outcome">
-              {{ OUTCOME_LABELS[entry.outcome] ?? entry.outcome }}
-            </span>
-            <span v-if="entry.credit > 0" class="log-credit">+{{ entry.credit }}</span>
-          </li>
-        </ul>
-      </div>
-    </div>
+
   </section>
 </template>
 
 <style scoped>
-.foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: auto;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
-.auto-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.auto-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.auto-text strong {
-  font-size: 12.5px;
-  color: var(--text);
-}
-
-.switch {
-  width: 38px;
-  height: 22px;
-  border-radius: 11px;
-  border: 1px solid var(--line-strong);
-  background: var(--soft);
-  padding: 2px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  transition: background 0.15s ease;
-}
-
-.switch .knob {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--muted);
-  transition: transform 0.15s ease, background 0.15s ease;
-}
-
-.switch.on {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-
-.switch.on .knob {
-  transform: translateX(16px);
-  background: #fff;
-}
-
-.logs-btn {
-  font-size: 12px;
-}
-
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.45);
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  z-index: 20;
-}
-
-.modal {
-  width: min(520px, 100%);
-  max-height: 70vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--panel);
-  border: 1px solid var(--line-strong);
-  border-radius: 14px;
-  padding: 18px 20px;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
-}
-
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.modal-head h2 {
-  font-size: 15px;
-  margin: 0;
-}
-
-.close {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 20px;
-  cursor: pointer;
-  line-height: 1;
-}
-
-.modal-hint {
-  color: var(--muted);
-  font-size: 12.5px;
-  margin: 12px 0;
-}
-
-.log-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-}
-
-.log-row {
-  display: grid;
-  grid-template-columns: 92px 1fr 74px auto auto;
-  gap: 8px;
-  align-items: center;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
-}
-
-.log-time {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.log-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.log-provider {
-  color: var(--muted);
-}
-
-.log-credit {
-  color: var(--ok);
-  font-weight: 600;
-}
-
-.outcome-success { color: var(--ok); border-color: var(--ok); }
-.outcome-already { color: var(--muted); }
-.outcome-auth_expired { color: var(--warn); border-color: var(--warn); }
-.outcome-failed, .outcome-network_error { color: var(--danger); border-color: var(--danger); }
 
 .panel {
   display: flex;

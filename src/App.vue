@@ -24,7 +24,6 @@ const statuses = reactive<Record<string, CheckinState>>({});
 const claiming = reactive(new Set<string>());
 const refreshing = ref(false);
 const claimingAll = ref(false);
-const schedule = ref<import("./api").ScheduleStatus | null>(null);
 let toastTimer: number | undefined;
 /// 窗口重新获得焦点时，距上次刷新不足这个间隔就跳过，避免频繁切窗口反复打接口。
 const FOCUS_REFRESH_MS = 5 * 60 * 1000;
@@ -33,7 +32,6 @@ let lastRefreshAt = Date.now();
 onMounted(async () => {
   window.addEventListener("focus", onWindowFocus);
   await refresh(true);
-  void loadSchedule();
   try {
     const pending = await api.pendingAuth();
     if (pending) {
@@ -94,27 +92,6 @@ async function primeStatuses() {
     if (!current || current.state === "disabled") pending.push(account.uid);
   }
   if (pending.length > 0) await loadStatuses(pending);
-}
-
-async function loadSchedule() {
-  try {
-    schedule.value = await api.scheduleStatus();
-  } catch (err) {
-    // 调度状态读不到不影响账号列表。
-    schedule.value = null;
-    console.warn("读取调度状态失败", err);
-  }
-}
-
-async function toggleSchedule() {
-  try {
-    schedule.value = schedule.value?.installed
-      ? await api.uninstallSchedule()
-      : await api.installSchedule();
-    flash(schedule.value.installed ? "已开启每日自动签到" : "已关闭每日自动签到");
-  } catch (err) {
-    error.value = errorMessage(err);
-  }
 }
 
 /// 一键签到：后端串行/并发闸门都在 signer 里，前端只负责禁用与汇总。
@@ -211,6 +188,10 @@ async function claim(account: AccountView) {
   }
 }
 
+function openSettings() {
+  void api.openSettings().catch((err) => (error.value = errorMessage(err)));
+}
+
 function flash(message: string) {
   toast.value = message;
   if (toastTimer !== undefined) window.clearTimeout(toastTimer);
@@ -284,7 +265,26 @@ async function saveNote(uid: string, note: string | null) {
           <span>多供应商账号签到</span>
         </div>
       </div>
-      <div class="stage">M1 · 账号管理</div>
+      <div class="top-actions">
+        <div class="stage">M2 · 自动签到</div>
+        <button class="gear" title="设置" aria-label="设置" @click="openSettings">
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          设置
+        </button>
+      </div>
     </header>
 
     <main>
@@ -296,9 +296,7 @@ async function saveNote(uid: string, note: string | null) {
         @refresh="manualRefresh"
         :refreshing="refreshing"
         :claiming-all="claimingAll"
-        :schedule="schedule"
         @claim-all="claimAll"
-        @toggle-schedule="toggleSchedule"
         @reauth="reauth"
         @toggle="toggle"
         @remove="remove"
@@ -455,6 +453,31 @@ input {
   padding: 3px 9px;
   border-radius: 999px;
   user-select: none;
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gear {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.gear:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
 }
 
 main {

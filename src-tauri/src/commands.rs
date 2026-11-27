@@ -5,7 +5,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::model::{Account, AccountView, AuthProgress, StartAuth};
@@ -126,6 +126,37 @@ pub fn cancel_add_account(manager: State<'_, AuthManager>, codearts: State<'_, C
 }
 
 /// 只允许打开当前 pending 会话自己的 authUrl，避免变成任意 URL 打开器。
+#[tauri::command]
+pub async fn open_settings(app: AppHandle) -> Result<(), CommandError> {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let _window = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html".into()))
+        .title("设置")
+        .inner_size(820.0, 600.0)
+        .min_inner_size(820.0, 600.0)
+        .max_inner_size(820.0, 600.0)
+        .resizable(false)
+        .maximizable(false)
+        .center()
+        // 先隐藏，等页面加载完成再显示，避免窗口出现时的白屏闪烁。
+        .visible(false)
+        .on_page_load(|win, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        })
+        .build()
+        .map_err(|err| CommandError {
+            kind: "window".into(),
+            message: format!("打开设置窗口失败：{err}"),
+        })?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn open_pending_auth(
     app: AppHandle,

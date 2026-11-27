@@ -127,6 +127,7 @@ export const api = {
   installSchedule: () => invoke<ScheduleStatus>("install_schedule"),
   uninstallSchedule: () => invoke<ScheduleStatus>("uninstall_schedule"),
   listSignLogs: (limit = 100) => invoke<SignLogEntry[]>("list_sign_logs", { limit }),
+  openSettings: () => invoke<void>("open_settings"),
 };
 
 export function errorKind(err: unknown): string {

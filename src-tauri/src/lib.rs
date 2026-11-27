@@ -39,6 +39,7 @@ pub fn run() {
             commands::install_schedule,
             commands::uninstall_schedule,
             commands::list_sign_logs,
+            commands::open_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
