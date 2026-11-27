@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { listen } from "@tauri-apps/api/event";
 import {
   api,
   errorKind,
@@ -29,12 +30,21 @@ const claiming = reactive(new Set<string>());
 const refreshing = ref(false);
 const claimingAll = ref(false);
 let toastTimer: number | undefined;
+let unlistenSignAll: (() => void) | undefined;
 /// 窗口重新获得焦点时，距上次刷新不足这个间隔就跳过，避免频繁切窗口反复打接口。
 const FOCUS_REFRESH_MS = 5 * 60 * 1000;
 let lastRefreshAt = Date.now();
 
 onMounted(async () => {
   window.addEventListener("focus", onWindowFocus);
+  unlistenSignAll = await listen<{ total: number; success: number; already: number }>(
+    "sign-all-done",
+    async (event) => {
+      await refresh();
+      const { total, success, already } = event.payload;
+      flash(total === 0 ? "没有可签到的账号" : `菜单栏签到：成功 ${success} · 已签 ${already}`);
+    },
+  );
   await refresh(true);
   try {
     const pending = await api.pendingAuth();
@@ -50,6 +60,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("focus", onWindowFocus);
+  unlistenSignAll?.();
 });
 
 /// 从浏览器/别的 App 切回来时刷新，但最多每 5 分钟一次。

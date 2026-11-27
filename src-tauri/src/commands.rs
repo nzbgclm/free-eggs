@@ -128,12 +128,17 @@ pub fn cancel_add_account(manager: State<'_, AuthManager>, codearts: State<'_, C
 /// 只允许打开当前 pending 会话自己的 authUrl，避免变成任意 URL 打开器。
 #[tauri::command]
 pub async fn open_settings(app: AppHandle) -> Result<(), CommandError> {
+    open_settings_window(&app)
+}
+
+/// 打开（或聚焦）设置窗口；托盘菜单也走这里。
+pub(crate) fn open_settings_window(app: &AppHandle) -> Result<(), CommandError> {
     if let Some(window) = app.get_webview_window("settings") {
         let _ = window.show();
         let _ = window.set_focus();
         return Ok(());
     }
-    let _window = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html".into()))
+    let _window = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
         .title("设置")
         .inner_size(820.0, 600.0)
         .min_inner_size(820.0, 600.0)
