@@ -13,8 +13,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use p256::SecretKey;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+use p256::elliptic_curve::sec1::ToEncodedPoint;
 use rand::RngCore;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
@@ -25,6 +25,10 @@ use super::model::{Credential, DeliveryData, Identity, TokenResponse};
 // ---- 华为云/CodeArts 固定值 -------------------------------------------------
 
 const PORTAL_ORIGIN: &str = "https://codearts.huaweicloud.com";
+/// OAuth 回调完成后浏览器落回华为门户，避免展示本机页面。
+pub fn portal_landing() -> String {
+    format!("{PORTAL_ORIGIN}/portal/")
+}
 const AUTHORIZE_PATH: &str = "/portal/authorize";
 const STS_ORIGIN: &str = "https://sts.cn-north-4.myhuaweicloud.com";
 const TOKEN_PATH: &str = "/v1/oauth2/tokens";

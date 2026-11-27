@@ -14,14 +14,20 @@ const props = defineProps<{
   provider?: string;
 }>();
 
-const provider = computed(() => props.provider ?? "workbuddy");
+const selected = ref(props.provider ?? "");
+const provider = computed(() => selected.value || "workbuddy");
 const providerLabel = computed(() =>
   provider.value === "codearts" ? "CodeArts" : "WorkBuddy",
 );
+const isCodeArts = computed(() => provider.value === "codearts");
 const loginHint = computed(() =>
-  provider.value === "codearts"
-    ? "在浏览器里登录华为云账号（手机号 + 验证码或扫码）；完成后这里会自动继续。"
+  isCodeArts.value
+    ? "会在浏览器里打开华为云登录页（手机号 + 验证码或扫码）；登录完成后浏览器会回到华为云页面，App 自动继续。"
     : "在浏览器里登录你的 WorkBuddy 账号，完成后这里会自动继续。",
+);
+const openLabel = computed(() => "打开浏览器");
+const waitingLabel = computed(() =>
+  isCodeArts.value ? "等待华为云登录…" : "等待浏览器登录…",
 );
 const emit = defineEmits<{
   (e: "close"): void;
@@ -29,7 +35,9 @@ const emit = defineEmits<{
 }>();
 
 const start = ref<StartAuth | null>(props.initial ?? null);
-const phase = ref<"starting" | "waiting" | "done" | "expired" | "error">("starting");
+const phase = ref<"choosing" | "starting" | "waiting" | "done" | "expired" | "error">(
+  "starting",
+);
 const account = ref<Account | null>(null);
 const error = ref("");
 const note = ref("");
@@ -63,8 +71,10 @@ onMounted(() => {
   if (start.value) {
     phase.value = "waiting";
     beginPolling();
-  } else {
+  } else if (selected.value) {
     void begin();
+  } else {
+    phase.value = "choosing";
   }
 });
 
@@ -78,6 +88,11 @@ function stopTimers() {
   if (closeTimer !== undefined) window.clearTimeout(closeTimer);
   if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
   pollTimer = clockTimer = closeTimer = copiedTimer = undefined;
+}
+
+function choose(value: string) {
+  selected.value = value;
+  void begin();
 }
 
 async function begin() {
@@ -209,14 +224,31 @@ async function close() {
       <header class="head">
         <div>
           <h2 id="add-title">
-            {{ resumed ? "继续授权" : `添加 ${providerLabel} 账号` }}
+            {{
+              resumed
+                ? "继续授权"
+                : phase === "choosing"
+                  ? "添加账号"
+                  : `添加 ${providerLabel} 账号`
+            }}
           </h2>
-          <p class="sub">通过浏览器登录，凭证只保存在本机（0600 文件）</p>
+          <p class="sub">登录凭证只保存在本机</p>
         </div>
         <button class="icon" title="关闭" @click="close">✕</button>
       </header>
 
-      <div v-if="phase === 'starting'" class="starting">
+      <div v-if="phase === 'choosing'" class="choose">
+        <button class="choose-card" @click="choose('workbuddy')">
+          <strong>WorkBuddy</strong>
+          <span>浏览器授权，签到积分</span>
+        </button>
+        <button class="choose-card" @click="choose('codearts')">
+          <strong>CodeArts</strong>
+          <span>华为云账号，活动福利签到</span>
+        </button>
+      </div>
+
+      <div v-else-if="phase === 'starting'" class="starting">
         <span class="spinner" aria-hidden="true"></span>
         <span>正在申请授权链接…</span>
       </div>
@@ -234,7 +266,7 @@ async function close() {
       <template v-else-if="start">
         <p class="lead">
           {{ loginHint }}
-          <strong v-if="provider === 'workbuddy'">
+          <strong v-if="!isCodeArts">
             如果浏览器已登录其他账号，请用无痕窗口打开。
           </strong>
         </p>
@@ -250,13 +282,13 @@ async function close() {
             @focus="($event.target as HTMLInputElement).select()"
           />
           <button class="ghost" @click="copyUrl">{{ copied ? "已复制" : "复制" }}</button>
-          <button class="ghost" @click="openBrowser">打开浏览器</button>
+          <button class="ghost" @click="openBrowser">{{ openLabel }}</button>
         </div>
 
         <div v-if="phase === 'waiting'" class="wait">
           <span class="spinner small" aria-hidden="true"></span>
           <div>
-            <strong>等待浏览器登录…</strong>
+            <strong>{{ waitingLabel }}</strong>
             <p>
               剩余 {{ remainingText }} · 已轮询 {{ polls }} 次
               <span v-if="note"> · {{ note }}</span>
@@ -493,6 +525,41 @@ h2 {
   margin-top: 20px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
+}
+
+.choose {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.choose-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.choose-card:hover {
+  border-color: var(--brand);
+  background: var(--surface-2);
+}
+
+.choose-card strong {
+  font-size: 15px;
+}
+
+.choose-card span {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .hint {

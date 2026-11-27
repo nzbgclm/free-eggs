@@ -6,9 +6,11 @@ const props = defineProps<{
   accounts: AccountView[];
   statuses: Record<string, CheckinState>;
   claiming: Set<string>;
+  refreshing?: boolean;
 }>();
 const emit = defineEmits<{
-  (e: "add", provider: string): void;
+  (e: "add"): void;
+  (e: "refresh"): void;
   (e: "reauth", uid: string): void;
   (e: "toggle", account: AccountView): void;
   (e: "remove", account: AccountView): void;
@@ -193,14 +195,34 @@ function detailTitle(account: AccountView) {
     <header class="bar">
       <div>
         <h1>账号</h1>
-        <p>{{ props.accounts.length }} 个账号 · 凭证只保存在本机（0600 文件）</p>
+        <p>{{ props.accounts.length }} 个账号 · 凭证只保存在本机</p>
       </div>
       <div class="add-row">
-        <button class="primary" @click="emit('add', 'workbuddy')">
-          <span class="plus">+</span> WorkBuddy
+        <button
+          class="icon-btn"
+          :class="{ spinning: props.refreshing }"
+          :disabled="props.refreshing"
+          title="刷新账号与签到状态"
+          aria-label="刷新"
+          @click="emit('refresh')"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
         </button>
-        <button class="primary alt" @click="emit('add', 'codearts')">
-          <span class="plus">+</span> CodeArts
+        <button class="primary" @click="emit('add')">
+          <span class="plus">+</span> 添加账号
         </button>
       </div>
     </header>
@@ -210,8 +232,7 @@ function detailTitle(account: AccountView) {
       <h2>还没有账号</h2>
       <p>在浏览器里登录任一家账号即可添加；App 不会读取客户端数据目录。</p>
       <div class="add-row">
-        <button class="primary" @click="emit('add', 'workbuddy')">添加 WorkBuddy</button>
-        <button class="primary alt" @click="emit('add', 'codearts')">添加 CodeArts</button>
+        <button class="primary" @click="emit('add')">添加账号</button>
       </div>
     </div>
 
@@ -220,7 +241,6 @@ function detailTitle(account: AccountView) {
         <header class="group-head">
           <span class="provider-name">{{ providerName(group.provider) }}</span>
           <span class="provider-count">{{ group.accounts.length }} 个账号</span>
-          <button class="ghost-add" @click="emit('add', group.provider)">＋ 添加</button>
         </header>
         <ul class="list">
       <li
@@ -283,18 +303,19 @@ function detailTitle(account: AccountView) {
               {{ statusLabel(account.uid) }}
             </span>
             <span class="status-text">{{ statusMeta(account.uid) }}</span>
-            <button
-              class="claim"
-              :disabled="claimDisabled(account.uid)"
-              @click="emit('claim', account)"
-            >
-              {{ claimLabel(account.uid) }}
-            </button>
           </template>
           </div>
         </div>
 
         <div class="actions">
+          <button
+            v-if="readyView(account.uid)"
+            class="claim"
+            :disabled="claimDisabled(account.uid)"
+            @click="emit('claim', account)"
+          >
+            {{ claimLabel(account.uid) }}
+          </button>
           <button @click="emit('reauth', account.uid)">重新授权</button>
           <button @click="emit('toggle', account)">{{ account.enabled ? "停用" : "启用" }}</button>
           <button class="danger" @click="askRemove(account)">
@@ -360,6 +381,38 @@ h1 {
 
 .primary.alt:hover {
   background: var(--hover);
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--brand);
+}
+
+.icon-btn:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.icon-btn.spinning svg {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .add-row {
@@ -597,6 +650,7 @@ h1 {
 
 .actions {
   display: flex;
+  align-items: center;
   gap: 4px;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -683,8 +737,8 @@ h1 {
   white-space: nowrap;
 }
 
-.claim {
-  margin-left: auto;
+.actions .claim {
+  margin-right: 6px;
   flex: none;
   border: 0;
   border-radius: 8px;
@@ -697,11 +751,11 @@ h1 {
   white-space: nowrap;
 }
 
-.claim:hover:not(:disabled) {
+.actions .claim:hover:not(:disabled) {
   background: var(--accent-hover);
 }
 
-.claim:disabled {
+.actions .claim:disabled {
   cursor: default;
   color: var(--muted);
   background: var(--soft);

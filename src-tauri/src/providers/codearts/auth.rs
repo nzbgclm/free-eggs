@@ -91,8 +91,11 @@ impl AuthManager {
                     }
                 }
             }
-            let failed = error_sink.lock().map(|guard| guard.is_some()).unwrap_or(false);
-            let _ = write_browser_page(&mut stream, failed).await;
+            let failed = error_sink
+                .lock()
+                .map(|guard| guard.is_some())
+                .unwrap_or(false);
+            let _ = write_browser_redirect(&mut stream, failed).await;
         });
 
         *self
@@ -282,23 +285,14 @@ fn parse_callback(target: &str) -> Result<Option<String>> {
     Ok(code.filter(|value| !value.is_empty()))
 }
 
-async fn write_browser_page(
+async fn write_browser_redirect(
     stream: &mut tokio::net::TcpStream,
-    failed: bool,
+    _failed: bool,
 ) -> std::io::Result<()> {
-    let (title, detail) = if failed {
-        ("授权未完成", "可以关闭此页面，回到 App 重试。")
-    } else {
-        ("授权完成", "可以关闭此页面，回到 App 查看账号。")
-    };
-    let html = format!(
-        "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>{title}</title>\
-         <body style=\"font-family:-apple-system,system-ui,sans-serif;padding:48px;text-align:center\">\
-         <h2>{title}</h2><p>{detail}</p></body></html>"
-    );
+    // 302 直接回华为云门户，浏览器不会渲染任何本机页面。
+    let location = protocol::portal_landing();
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
-        html.len()
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(response.as_bytes()).await?;
     stream.flush().await

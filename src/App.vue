@@ -22,6 +22,7 @@ const expectedUid = ref<string | null>(null);
 const addProvider = ref("workbuddy");
 const statuses = reactive<Record<string, CheckinState>>({});
 const claiming = reactive(new Set<string>());
+const refreshing = ref(false);
 let toastTimer: number | undefined;
 /// 窗口重新获得焦点时，距上次刷新不足这个间隔就跳过，避免频繁切窗口反复打接口。
 const FOCUS_REFRESH_MS = 5 * 60 * 1000;
@@ -62,7 +63,7 @@ async function refresh(initial = false) {
     accounts.value = await api.listAccounts();
     lastRefreshAt = Date.now();
     error.value = "";
-    primeStatuses();
+    void primeStatuses();
   } catch (err) {
     error.value = errorMessage(err);
   } finally {
@@ -71,7 +72,7 @@ async function refresh(initial = false) {
 }
 
 /// 只补查还没有状态的账号；编辑备注、增删之后不会重复打接口。
-function primeStatuses() {
+async function primeStatuses() {
   const pending: string[] = [];
   for (const account of accounts.value) {
     if (!account.enabled) {
@@ -89,7 +90,24 @@ function primeStatuses() {
     const current = statuses[account.uid];
     if (!current || current.state === "disabled") pending.push(account.uid);
   }
-  if (pending.length > 0) void loadStatuses(pending);
+  if (pending.length > 0) await loadStatuses(pending);
+}
+
+/// 手动刷新：重新读账号列表，并把所有可查账号的状态重新拉一遍。
+async function manualRefresh() {
+  if (refreshing.value) return;
+  refreshing.value = true;
+  try {
+    accounts.value = await api.listAccounts();
+    lastRefreshAt = Date.now();
+    error.value = "";
+    for (const key of Object.keys(statuses)) delete statuses[key];
+    await primeStatuses();
+  } catch (err) {
+    error.value = errorMessage(err);
+  } finally {
+    refreshing.value = false;
+  }
 }
 
 async function loadStatuses(uids: string[]) {
@@ -146,7 +164,7 @@ function flash(message: string) {
   toastTimer = window.setTimeout(() => (toast.value = ""), 2200);
 }
 
-function openAdd(provider = "workbuddy") {
+function openAdd(provider = "") {
   addProvider.value = provider;
   expectedUid.value = null;
   initialAuth.value = null;
@@ -221,7 +239,9 @@ async function saveNote(uid: string, note: string | null) {
       <AccountList
         v-else
         :accounts="accounts"
-        @add="openAdd"
+        @add="openAdd()"
+        @refresh="manualRefresh"
+        :refreshing="refreshing"
         @reauth="reauth"
         @toggle="toggle"
         @remove="remove"
