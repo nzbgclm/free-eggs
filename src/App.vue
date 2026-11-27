@@ -292,19 +292,17 @@ async function saveNote(uid: string, note: string | null) {
   <div class="app">
     <header class="top">
       <div class="brand">
-        <span class="mark">WB</span>
         <div class="brand-text">
           <strong>Free Eggs</strong>
           <span>多供应商账号签到</span>
         </div>
       </div>
       <div class="top-actions">
-        <div class="stage">{{ isIOS ? "M-iOS · 模拟器预览" : "M2 · 自动签到" }}</div>
         <button class="gear" title="设置" aria-label="设置" @click="openSettings">
           <svg
             viewBox="0 0 24 24"
-            width="14"
-            height="14"
+            width="28"
+            height="28"
             fill="none"
             stroke="currentColor"
             stroke-width="2"
@@ -315,7 +313,6 @@ async function saveNote(uid: string, note: string | null) {
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-          设置
         </button>
       </div>
     </header>
@@ -450,21 +447,6 @@ input {
 .brand {
   display: flex;
   align-items: center;
-  gap: 11px;
-}
-
-.mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  background: linear-gradient(145deg, #4c8dff, #2f5cd6);
-  box-shadow: 0 2px 6px rgba(47, 92, 214, 0.32);
 }
 
 .brand-text {
@@ -474,23 +456,13 @@ input {
 }
 
 .brand-text strong {
-  font-size: 14.5px;
-  letter-spacing: -0.01em;
+  font-size: 21px;
+  letter-spacing: -0.02em;
 }
 
 .brand-text span {
   font-size: 11.5px;
   color: var(--muted);
-}
-
-.stage {
-  font-size: 11px;
-  color: var(--muted);
-  border: 1px solid var(--line);
-  background: var(--panel);
-  padding: 3px 9px;
-  border-radius: 999px;
-  user-select: none;
 }
 
 .top-actions {
@@ -500,14 +472,14 @@ input {
 }
 
 .gear {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
   color: var(--muted);
   border: 1px solid var(--line);
   background: var(--panel);
-  padding: 4px 10px;
+  padding: 0;
   border-radius: 999px;
   cursor: pointer;
   user-select: none;
@@ -614,8 +586,7 @@ main {
     gap: 10px;
   }
 
-  .brand-text span,
-  .stage {
+  .brand-text span {
     display: none;
   }
 
