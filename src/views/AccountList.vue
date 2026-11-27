@@ -419,8 +419,8 @@ function detailTitle(account: AccountView) {
 
 .progress {
   position: relative;
-  width: 56px;
-  height: 56px;
+  width: 112px;
+  height: 112px;
   flex: none;
   display: grid;
   place-items: center;
@@ -429,6 +429,8 @@ function detailTitle(account: AccountView) {
 .progress svg {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
   transform: rotate(-90deg);
 }
 
@@ -451,7 +453,7 @@ function detailTitle(account: AccountView) {
 }
 
 .progress-text {
-  font-size: 12px;
+  font-size: 22px;
   font-weight: 700;
   color: var(--text-2);
   user-select: none;
@@ -905,12 +907,14 @@ function detailTitle(account: AccountView) {
 @media (max-width: 720px) {
   .bar {
     align-items: center;
+    flex-wrap: wrap;
     gap: 10px;
   }
 
   .add-row {
     flex: 1;
-    justify-content: flex-end;
+    min-width: 0;
+    justify-content: flex-start;
   }
 
   .row {
