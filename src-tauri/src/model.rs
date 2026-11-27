@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::providers::Provider;
+
 /// 敏感值打码：保留前 4 后 4，过短则全部隐藏。
 pub fn mask(secret: &str) -> String {
     let chars: Vec<char> = secret.chars().collect();
@@ -26,8 +28,8 @@ pub enum Origin {
 
 /// 正式账号模型（02 文档 §3.1，落在 `accounts.json`，**不含 token**）。
 ///
-/// `provider` 目前是字符串，P1 接入第二家时改成枚举；`uid` 的语义是
-/// 「该供应商内的账号 id」，同一家内唯一。
+/// `provider` 是枚举；`uid` 的语义是「该供应商内的账号 id」，同一家内唯一。
+/// 跨供应商时用 `(provider, uid)` 复合主键。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Account {
     pub uid: String,
@@ -36,8 +38,8 @@ pub struct Account {
     #[serde(default)]
     pub uin: Option<String>,
     pub domain: String,
-    #[serde(default = "default_provider")]
-    pub provider: String,
+    #[serde(default)]
+    pub provider: Provider,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -57,10 +59,6 @@ pub struct Account {
     pub refresh_expires_at: Option<i64>,
 }
 
-fn default_provider() -> String {
-    "workbuddy".to_string()
-}
-
 fn default_enabled() -> bool {
     true
 }
@@ -76,6 +74,9 @@ pub struct AccountView {
 /// 一次进行中的授权（持久化到 `auth_pending.json`，不含 token）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PendingAuth {
+    /// 旧版 `auth_pending.json` 没有这个字段，按 WorkBuddy 处理。
+    #[serde(default)]
+    pub provider: Provider,
     pub state: String,
     pub auth_url: String,
     /// Unix 毫秒

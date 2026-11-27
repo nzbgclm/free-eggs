@@ -10,9 +10,8 @@ use tauri_plugin_opener::OpenerExt;
 use crate::model::{Account, AccountView, AuthProgress, StartAuth};
 use crate::net;
 use crate::providers::{
-    self,
+    self, Provider, ProviderCredential,
     workbuddy::auth::{self, AuthManager},
-    workbuddy::model::Credential,
 };
 use crate::store;
 
@@ -80,8 +79,17 @@ pub fn pending_auth(manager: State<'_, AuthManager>) -> Option<StartAuth> {
 pub async fn begin_add_account(
     app: AppHandle,
     manager: State<'_, AuthManager>,
+    provider: Option<String>,
     expected_uid: Option<String>,
 ) -> Result<StartAuth, CommandError> {
+    let provider = match provider.as_deref() {
+        None | Some("") => Provider::WorkBuddy,
+        Some(value) => Provider::parse(value)
+            .ok_or_else(|| CommandError::new("unsupported", "未知的供应商"))?,
+    };
+    if provider != Provider::WorkBuddy {
+        return Err(CommandError::new("unsupported", "该供应商暂未接入授权"));
+    }
     let mut start = auth::begin(manager.inner(), expected_uid).await?;
     if !start.resumed {
         // 自动打开失败不致命：前端仍会展示链接与「打开浏览器」按钮。
@@ -124,9 +132,10 @@ pub fn open_pending_auth(
 
 #[tauri::command]
 pub fn delete_account(uid: String) -> Result<(), CommandError> {
+    let account = store::find_account_by_uid(&uid)?.ok_or_else(|| not_found("账号不存在"))?;
     // 先删本地凭证：删不掉就保留账号，让用户重试，不留「无主 token」。
-    store::delete_credential(&uid)?;
-    if !store::remove_account(&uid)? {
+    store::delete_credential(account.provider, &uid)?;
+    if !store::remove_account(account.provider, &uid)? {
         return Err(not_found("账号不存在"));
     }
     Ok(())
@@ -134,7 +143,8 @@ pub fn delete_account(uid: String) -> Result<(), CommandError> {
 
 #[tauri::command]
 pub fn set_account_enabled(uid: String, enabled: bool) -> Result<(), CommandError> {
-    if !store::set_account_enabled(&uid, enabled)? {
+    let account = store::find_account_by_uid(&uid)?.ok_or_else(|| not_found("账号不存在"))?;
+    if !store::set_account_enabled(account.provider, &uid, enabled)? {
         return Err(not_found("账号不存在"));
     }
     Ok(())
@@ -143,7 +153,8 @@ pub fn set_account_enabled(uid: String, enabled: bool) -> Result<(), CommandErro
 #[tauri::command]
 pub fn set_account_note(uid: String, note: Option<String>) -> Result<(), CommandError> {
     let note = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if !store::set_account_note(&uid, note)? {
+    let account = store::find_account_by_uid(&uid)?.ok_or_else(|| not_found("账号不存在"))?;
+    if !store::set_account_note(account.provider, &uid, note)? {
         return Err(not_found("账号不存在"));
     }
     Ok(())
@@ -187,14 +198,16 @@ pub struct ClaimResult {
     pub http_status: u16,
 }
 
-fn load_checked_account(uid: &str) -> Result<(Account, Credential), CommandError> {
-    let account = store::find_account(uid)?.ok_or_else(|| not_found("本地没有这个账号"))?;
+fn load_checked_account(uid: &str) -> Result<(Account, ProviderCredential), CommandError> {
+    let account = store::find_account_by_uid(uid)?.ok_or_else(|| not_found("本地没有这个账号"))?;
     if !account.enabled {
         return Err(CommandError::new("disabled", "账号已停用"));
     }
-    let credential = store::load_credential(uid)
+    let credential = store::load_credential(account.provider, uid)
         .map_err(|_| CommandError::new("auth_expired", "本地没有这个账号的凭证，请重新授权"))?;
-    if credential.token_expires_at <= auth::now_ms() {
+    if let Some(expires_at) = credential.expires_at()
+        && expires_at <= auth::now_ms()
+    {
         return Err(CommandError::new("auth_expired", "授权已过期，请重新授权"));
     }
     Ok((account, credential))

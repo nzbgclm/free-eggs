@@ -16,8 +16,11 @@ use std::sync::{Mutex, MutexGuard};
 use anyhow::{Context, Result, anyhow};
 use keyring::Entry;
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::model::{Account, Origin, PendingAuth};
+use crate::providers::Provider;
+use crate::providers::ProviderCredential;
 use crate::providers::workbuddy::model::{AccountMeta, Credential};
 
 /// 旧版 Keychain 服务名；只在一次性迁移时读取。
@@ -33,6 +36,9 @@ const DATA_DIR_ENV: &str = "WBCHECKIN_DATA_DIR";
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 static CRED_LOCK: Mutex<()> = Mutex::new(());
+/// 凭证 schema 迁移单独一把锁：迁移必须在 `CRED_LOCK` 之前完成，
+/// 避免与读写凭证互相等待。
+static MIGRATE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock() -> MutexGuard<'static, ()> {
     // 单进程内只有短临界区；即使前面有 panic 中毒，也继续用（数据要么完整要么未写）。
@@ -43,7 +49,8 @@ fn lock() -> MutexGuard<'static, ()> {
 
 // ---------- 凭证（本机文件） ----------
 
-type CredentialMap = BTreeMap<String, Credential>;
+/// 凭证文件里的 key 是 `<provider>:<account id>`，跨供应商不会撞。
+type CredentialMap = BTreeMap<String, ProviderCredential>;
 
 fn cred_lock() -> MutexGuard<'static, ()> {
     CRED_LOCK
@@ -55,33 +62,87 @@ pub fn credentials_path() -> PathBuf {
     data_dir().join(CREDENTIALS_FILE)
 }
 
+fn credential_key(provider: Provider, uid: &str) -> String {
+    format!("{}:{uid}", provider.as_str())
+}
+
 fn read_credentials() -> Result<CredentialMap> {
     Ok(read_json(&credentials_path())?.unwrap_or_default())
+}
+
+/// 旧版文件是 `{ "<uid>": {access_token, …} }`；P1 起改成
+/// `{ "<provider>:<uid>": {provider, secret} }`。改结构前先备份原文件。
+fn migrate_credential_schema() -> Result<()> {
+    let _guard = MIGRATE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = credentials_path();
+    let Some(Value::Object(map)) = read_json::<Value>(&path)? else {
+        return Ok(());
+    };
+    let stale = map
+        .iter()
+        .any(|(key, value)| !key.contains(':') || value.get("provider").is_none());
+    if !stale {
+        return Ok(());
+    }
+
+    let backup = path.with_file_name(format!("{CREDENTIALS_FILE}.pre-provider.bak"));
+    if !backup.exists() {
+        fs::copy(&path, &backup).with_context(|| format!("备份 {} 失败", path.display()))?;
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o600)).ok();
+    }
+
+    let mut migrated = serde_json::Map::with_capacity(map.len());
+    for (key, value) in map {
+        if key.contains(':') && value.get("provider").is_some() {
+            migrated.insert(key, value);
+            continue;
+        }
+        let uid = key.rsplit(':').next().unwrap_or(key.as_str()).to_string();
+        migrated.insert(
+            credential_key(Provider::WorkBuddy, &uid),
+            json!({ "provider": "workbuddy", "secret": value }),
+        );
+    }
+    write_private_json(&path, &Value::Object(migrated))
 }
 
 fn write_credentials(map: &CredentialMap) -> Result<()> {
     write_private_json(&credentials_path(), map)
 }
 
-pub fn save_credential(uid: &str, credential: &Credential) -> Result<()> {
+pub fn save_credential(
+    provider: Provider,
+    uid: &str,
+    credential: &ProviderCredential,
+) -> Result<()> {
+    migrate_credential_schema()?;
     let _guard = cred_lock();
     let mut map = read_credentials()?;
-    map.insert(uid.to_string(), credential.clone());
+    map.insert(credential_key(provider, uid), credential.clone());
     write_credentials(&map)
 }
 
-pub fn load_credential(uid: &str) -> Result<Credential> {
+pub fn load_credential(provider: Provider, uid: &str) -> Result<ProviderCredential> {
+    migrate_credential_schema()?;
     let _guard = cred_lock();
     read_credentials()?
-        .get(uid)
+        .get(&credential_key(provider, uid))
         .cloned()
-        .ok_or_else(|| anyhow!("本地没有 uid={uid} 的凭证，请重新授权"))
+        .ok_or_else(|| {
+            anyhow!(
+                "本地没有 {} 账号 {uid} 的凭证，请重新授权",
+                provider.as_str()
+            )
+        })
 }
 
-pub fn delete_credential(uid: &str) -> Result<()> {
+pub fn delete_credential(provider: Provider, uid: &str) -> Result<()> {
+    migrate_credential_schema()?;
     let _guard = cred_lock();
     let mut map = read_credentials()?;
-    if map.remove(uid).is_some() {
+    if map.remove(&credential_key(provider, uid)).is_some() {
         write_credentials(&map)?;
     }
     Ok(())
@@ -120,7 +181,10 @@ fn migrate_legacy_credentials() -> Result<()> {
     let mut map = CredentialMap::new();
     for uid in uids {
         if let Ok(credential) = legacy_load(&uid) {
-            map.insert(uid.clone(), credential);
+            map.insert(
+                credential_key(Provider::WorkBuddy, &uid),
+                ProviderCredential::WorkBuddy(credential),
+            );
             legacy_delete(&uid);
         }
     }
@@ -223,22 +287,33 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 // ---------- accounts.json ----------
 
 pub fn load_accounts() -> Result<Vec<Account>> {
-    // 顺序：先把旧 Keychain 凭证迁到本机文件，M0 账号迁移才能读到过期时间。
+    // 顺序：先把凭证 schema 升级/旧 Keychain 迁移做完，后面的账号迁移才能读到过期时间。
+    migrate_credential_schema()?;
     migrate_legacy_credentials()?;
     migrate_probe_accounts()?;
     Ok(read_json::<Vec<Account>>(&accounts_path())?.unwrap_or_default())
 }
 
-pub fn find_account(uid: &str) -> Result<Option<Account>> {
+pub fn find_account(provider: Provider, uid: &str) -> Result<Option<Account>> {
+    Ok(load_accounts()?
+        .into_iter()
+        .find(|a| a.provider == provider && a.uid == uid))
+}
+
+/// 命令层仍以 uid 定位（UI 尚未带供应商）；uid 在实际数据里唯一。
+pub fn find_account_by_uid(uid: &str) -> Result<Option<Account>> {
     Ok(load_accounts()?.into_iter().find(|a| a.uid == uid))
 }
 
-/// 按 uid upsert。保留原有的 created_at / origin / enabled / note，
+/// 按 (provider, uid) upsert。保留原有的 created_at / origin / enabled / note，
 /// 避免重新授权把用户设置覆盖掉。
 pub fn upsert_account(mut account: Account) -> Result<()> {
     let _guard = lock();
     let mut accounts = load_accounts()?;
-    match accounts.iter().position(|a| a.uid == account.uid) {
+    match accounts
+        .iter()
+        .position(|a| a.provider == account.provider && a.uid == account.uid)
+    {
         Some(pos) => {
             let old = &accounts[pos];
             account.created_at = old.created_at;
@@ -254,11 +329,11 @@ pub fn upsert_account(mut account: Account) -> Result<()> {
     write_private_json(&accounts_path(), &accounts)
 }
 
-pub fn remove_account(uid: &str) -> Result<bool> {
+pub fn remove_account(provider: Provider, uid: &str) -> Result<bool> {
     let _guard = lock();
     let mut accounts = load_accounts()?;
     let before = accounts.len();
-    accounts.retain(|a| a.uid != uid);
+    accounts.retain(|a| !(a.provider == provider && a.uid == uid));
     if accounts.len() == before {
         return Ok(false);
     }
@@ -266,10 +341,13 @@ pub fn remove_account(uid: &str) -> Result<bool> {
     Ok(true)
 }
 
-pub fn set_account_enabled(uid: &str, enabled: bool) -> Result<bool> {
+pub fn set_account_enabled(provider: Provider, uid: &str, enabled: bool) -> Result<bool> {
     let _guard = lock();
     let mut accounts = load_accounts()?;
-    let Some(account) = accounts.iter_mut().find(|a| a.uid == uid) else {
+    let Some(account) = accounts
+        .iter_mut()
+        .find(|a| a.provider == provider && a.uid == uid)
+    else {
         return Ok(false);
     };
     account.enabled = enabled;
@@ -277,10 +355,13 @@ pub fn set_account_enabled(uid: &str, enabled: bool) -> Result<bool> {
     Ok(true)
 }
 
-pub fn set_account_note(uid: &str, note: Option<String>) -> Result<bool> {
+pub fn set_account_note(provider: Provider, uid: &str, note: Option<String>) -> Result<bool> {
     let _guard = lock();
     let mut accounts = load_accounts()?;
-    let Some(account) = accounts.iter_mut().find(|a| a.uid == uid) else {
+    let Some(account) = accounts
+        .iter_mut()
+        .find(|a| a.provider == provider && a.uid == uid)
+    else {
         return Ok(false);
     };
     account.note = note;
@@ -309,20 +390,27 @@ fn migrate_probe_accounts() -> Result<()> {
 }
 
 fn account_from_meta(meta: AccountMeta) -> Account {
-    let credential = load_credential(&meta.uid).ok();
+    let credential = load_credential(Provider::WorkBuddy, &meta.uid).ok();
+    let (token_expires_at, refresh_expires_at) = match credential {
+        Some(ProviderCredential::WorkBuddy(credential)) => (
+            Some(credential.token_expires_at),
+            Some(credential.refresh_expires_at),
+        ),
+        None => (None, None),
+    };
     Account {
         uid: meta.uid,
         nickname: meta.nickname,
         uin: meta.uin,
         domain: meta.domain,
-        provider: "workbuddy".to_string(),
+        provider: Provider::WorkBuddy,
         enabled: true,
         note: None,
         origin: Origin::BrowserAuth,
         created_at: meta.updated_at,
         last_refresh_at: None,
-        token_expires_at: credential.as_ref().map(|c| c.token_expires_at),
-        refresh_expires_at: credential.as_ref().map(|c| c.refresh_expires_at),
+        token_expires_at,
+        refresh_expires_at,
     }
 }
 
@@ -341,5 +429,52 @@ pub fn clear_pending_auth() -> Result<()> {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err).context("删除 auth_pending.json 失败"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir() -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("wbcheckin-store-test-{nanos}"))
+    }
+
+    /// 旧版 `{uid: {token...}}` 必须升级成 `{provider:uid: {provider, secret}}`，
+    /// 并留下原文件备份。
+    #[test]
+    fn migrates_flat_credentials() {
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        // SAFETY: 只有一个测试读这个变量，且测试结束后清理。
+        unsafe { std::env::set_var(DATA_DIR_ENV, &dir) };
+
+        let old = json!({
+            "uid-1": {
+                "access_token": "a",
+                "refresh_token": "r",
+                "token_expires_at": 1,
+                "refresh_expires_at": 2
+            }
+        });
+        write_private_json(&credentials_path(), &old).unwrap();
+
+        migrate_credential_schema().unwrap();
+        let map = read_credentials().unwrap();
+        assert_eq!(map.len(), 1);
+        assert!(map.contains_key("workbuddy:uid-1"));
+        assert!(
+            credentials_path()
+                .with_file_name(format!("{CREDENTIALS_FILE}.pre-provider.bak"))
+                .exists()
+        );
+
+        unsafe { std::env::remove_var(DATA_DIR_ENV) };
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -11,6 +11,7 @@ use anyhow::{Result, anyhow};
 
 use crate::model::{Account, AuthProgress, Origin, PendingAuth, StartAuth};
 use crate::net::http_client;
+use crate::providers::{Provider, ProviderCredential};
 use crate::store;
 
 use super::model::{AuthGrant, AuthPoll, Profile};
@@ -116,6 +117,7 @@ pub async fn begin(manager: &AuthManager, expected_uid: Option<String>) -> Resul
     let session = client::begin_auth(&http).await?;
     let created_at = now_ms();
     let pending = PendingAuth {
+        provider: Provider::WorkBuddy,
         state: session.state.clone(),
         auth_url: session.auth_url.clone(),
         created_at,
@@ -136,6 +138,12 @@ pub async fn poll(manager: &AuthManager) -> Result<AuthProgress> {
     let Some(pending) = manager.snapshot() else {
         return Ok(AuthProgress::Idle);
     };
+    if pending.provider != Provider::WorkBuddy {
+        return Ok(AuthProgress::Failed {
+            http_status: 0,
+            message: "当前授权会话不属于 WorkBuddy".to_string(),
+        });
+    }
     if now_ms().saturating_sub(pending.created_at) >= AUTH_TTL_MS {
         manager.clear();
         return Ok(AuthProgress::Expired);
@@ -186,7 +194,7 @@ async fn finish(
             anyhow!("授权成功但没拿到 uid，请重新发起授权")
         })?;
 
-    let existing = store::find_account(&uid)?;
+    let existing = store::find_account(Provider::WorkBuddy, &uid)?;
 
     // 「重新授权」必须登录同一个号，否则拒绝保存，避免无意的换号。
     if let Some(expected) = manager.expected_uid()
@@ -223,7 +231,7 @@ async fn finish(
                 .filter(|s| !s.is_empty())
         }),
         domain,
-        provider: "workbuddy".to_string(),
+        provider: Provider::WorkBuddy,
         enabled: existing.as_ref().map(|a| a.enabled).unwrap_or(true),
         note: existing.as_ref().and_then(|a| a.note.clone()),
         origin: Origin::BrowserAuth,
@@ -234,7 +242,11 @@ async fn finish(
     };
 
     // 顺序很重要：凭证先落本机文件，失败就整次授权失败，不留半套账号。
-    store::save_credential(&uid, &grant.credential)?;
+    store::save_credential(
+        Provider::WorkBuddy,
+        &uid,
+        &ProviderCredential::WorkBuddy(grant.credential.clone()),
+    )?;
     store::upsert_account(account.clone())?;
     manager.clear();
 

@@ -8,14 +8,18 @@ pub mod workbuddy;
 
 use anyhow::Result;
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 
 use crate::model::Account;
 use workbuddy::model::{ClaimReport, Credential, StatusReport};
 
-/// 编译期固定的供应商集合。P1 接入第二家时在这里加一个变体，
+/// 编译期固定的供应商集合。接入新一家时在这里加变体，
 /// `match` 会强制补齐所有分派点。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Provider {
+    #[default]
+    #[serde(rename = "workbuddy")]
     WorkBuddy,
 }
 
@@ -57,26 +61,62 @@ pub struct Capabilities {
     pub browser_auth: bool,
 }
 
+/// 落盘的凭证。`tag=provider` + `content=secret` 的序列化方式
+/// 允许各家的 secret 结构完全不同，同时保持文件可读。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "provider", content = "secret")]
+pub enum ProviderCredential {
+    #[serde(rename = "workbuddy")]
+    WorkBuddy(Credential),
+}
+
+impl ProviderCredential {
+    pub fn provider(&self) -> Provider {
+        match self {
+            Self::WorkBuddy(_) => Provider::WorkBuddy,
+        }
+    }
+
+    /// 最近一次过期时间；没有过期语义的凭证返回 `None`。
+    pub fn expires_at(&self) -> Option<i64> {
+        match self {
+            Self::WorkBuddy(credential) => Some(credential.token_expires_at),
+        }
+    }
+}
+
+impl std::fmt::Debug for ProviderCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WorkBuddy(credential) => f.debug_tuple("WorkBuddy").field(credential).finish(),
+        }
+    }
+}
+
 pub fn for_account(account: &Account) -> Provider {
-    Provider::parse(&account.provider).unwrap_or(Provider::WorkBuddy)
+    account.provider
 }
 
 pub async fn status(
     client: &Client,
     account: &Account,
-    credential: &Credential,
+    credential: &ProviderCredential,
 ) -> Result<StatusReport> {
-    match for_account(account) {
-        Provider::WorkBuddy => workbuddy::status(client, &account.to_meta(), credential).await,
+    match (account.provider, credential) {
+        (Provider::WorkBuddy, ProviderCredential::WorkBuddy(credential)) => {
+            workbuddy::status(client, &account.to_meta(), credential).await
+        }
     }
 }
 
 pub async fn claim(
     client: &Client,
     account: &Account,
-    credential: &Credential,
+    credential: &ProviderCredential,
 ) -> Result<ClaimReport> {
-    match for_account(account) {
-        Provider::WorkBuddy => workbuddy::claim(client, &account.to_meta(), credential).await,
+    match (account.provider, credential) {
+        (Provider::WorkBuddy, ProviderCredential::WorkBuddy(credential)) => {
+            workbuddy::claim(client, &account.to_meta(), credential).await
+        }
     }
 }

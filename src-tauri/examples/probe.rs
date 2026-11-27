@@ -18,6 +18,7 @@ use wb_checkin_lib::providers::workbuddy as client;
 use wb_checkin_lib::providers::workbuddy::model::{
     AuthPoll, AuthSession, CheckinStatus, ClaimReport, Profile, StatusReport,
 };
+use wb_checkin_lib::providers::{Provider, ProviderCredential};
 use wb_checkin_lib::store;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -192,13 +193,13 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
         println!("{}", pretty(&client::redact(&raw_profile)));
     }
 
-    let existing = store::find_account(&uid)?;
+    let existing = store::find_account(Provider::WorkBuddy, &uid)?;
     let account = Account {
         uid: uid.clone(),
         nickname: nickname.clone(),
         domain: domain.clone(),
         uin: profile.uin.clone(),
-        provider: "workbuddy".to_string(),
+        provider: Provider::WorkBuddy,
         enabled: existing.as_ref().map(|a| a.enabled).unwrap_or(true),
         note: existing.as_ref().and_then(|a| a.note.clone()),
         origin: Origin::BrowserAuth,
@@ -215,7 +216,11 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
         "  将写入本机凭证文件（{}）",
         store::credentials_path().display()
     );
-    store::save_credential(&uid, &grant.credential)?;
+    store::save_credential(
+        Provider::WorkBuddy,
+        &uid,
+        &ProviderCredential::WorkBuddy(grant.credential.clone()),
+    )?;
     store::upsert_account(account)?;
 
     let cred = &grant.credential;
@@ -262,7 +267,7 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
 async fn cmd_status(uid: &str, legacy: bool) -> Result<()> {
     let account = load_account(uid)?;
     let meta = account.to_meta();
-    let credential = store::load_credential(uid).context("读取本机凭证失败")?;
+    let credential = load_credential(uid)?;
     let http = client::http_client()?;
 
     let report = if legacy {
@@ -305,7 +310,7 @@ fn print_status_summary(report: &StatusReport) {
 async fn cmd_claim(uid: &str, legacy: bool) -> Result<()> {
     let account = load_account(uid)?;
     let meta = account.to_meta();
-    let credential = store::load_credential(uid).context("读取本机凭证失败")?;
+    let credential = load_credential(uid)?;
     let http = client::http_client()?;
 
     let report = if legacy {
@@ -364,8 +369,14 @@ fn print_attempts_claim(report: &ClaimReport) {
 }
 
 fn load_account(uid: &str) -> Result<Account> {
-    store::find_account(uid)?
+    store::find_account(Provider::WorkBuddy, uid)?
         .ok_or_else(|| anyhow!("本地没有 uid={uid} 的元数据；请先运行 `probe auth` 完成授权"))
+}
+
+fn load_credential(uid: &str) -> Result<wb_checkin_lib::providers::workbuddy::model::Credential> {
+    match store::load_credential(Provider::WorkBuddy, uid).context("读取本机凭证失败")? {
+        ProviderCredential::WorkBuddy(credential) => Ok(credential),
+    }
 }
 
 fn pretty(value: &Value) -> String {

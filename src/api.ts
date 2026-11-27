@@ -81,8 +81,10 @@ export type CheckinState =
 export const api = {
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
   pendingAuth: () => invoke<StartAuth | null>("pending_auth"),
-  beginAddAccount: (expectedUid: string | null = null) =>
-    invoke<StartAuth>("begin_add_account", { expectedUid }),
+  beginAddAccount: (
+    expectedUid: string | null = null,
+    provider = "workbuddy",
+  ) => invoke<StartAuth>("begin_add_account", { provider, expectedUid }),
   pollAddAccount: () => invoke<AuthProgress>("poll_add_account"),
   cancelAddAccount: () => invoke<void>("cancel_add_account"),
   openPendingAuth: () => invoke<void>("open_pending_auth"),
