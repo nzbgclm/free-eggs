@@ -1,15 +1,20 @@
 //! 前端可调用命令（M1：账号管理 + 浏览器授权）。
 //!
-//! 规则：命令层不做协议拼接、不打印 token；网络细节全部在 `wb::client`。
+//! 规则：命令层不做协议拼接、不打印 token；协议细节在各家的
+//! `providers/<id>/protocol.rs`，这里只通过 `providers` 分派。
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::model::{Account, AccountView, AuthProgress, StartAuth};
+use crate::net;
+use crate::providers::{
+    self,
+    workbuddy::auth::{self, AuthManager},
+    workbuddy::model::Credential,
+};
 use crate::store;
-use crate::wb::auth::{self, AuthManager};
-use crate::wb::client;
-use crate::wb::model::{AccountView, AuthProgress, StartAuth};
 
 /// 统一错误结构，前端按 `kind` 分类展示。
 #[derive(Debug, Serialize)]
@@ -182,9 +187,7 @@ pub struct ClaimResult {
     pub http_status: u16,
 }
 
-fn load_checked_account(
-    uid: &str,
-) -> Result<(crate::wb::model::Account, crate::wb::model::Credential), CommandError> {
+fn load_checked_account(uid: &str) -> Result<(Account, Credential), CommandError> {
     let account = store::find_account(uid)?.ok_or_else(|| not_found("本地没有这个账号"))?;
     if !account.enabled {
         return Err(CommandError::new("disabled", "账号已停用"));
@@ -200,8 +203,8 @@ fn load_checked_account(
 #[tauri::command]
 pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
     let (account, credential) = load_checked_account(&uid)?;
-    let http = client::http_client()?;
-    let report = client::status(&http, &account.to_meta(), &credential).await?;
+    let http = net::http_client()?;
+    let report = providers::status(&http, &account, &credential).await?;
     if report.http_status == 401 {
         return Err(CommandError::new("auth_expired", "授权已失效，请重新授权"));
     }
@@ -231,8 +234,8 @@ pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
 #[tauri::command]
 pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
     let (account, credential) = load_checked_account(&uid)?;
-    let http = client::http_client()?;
-    let report = client::claim(&http, &account.to_meta(), &credential).await?;
+    let http = net::http_client()?;
+    let report = providers::claim(&http, &account, &credential).await?;
 
     let outcome = if report.success {
         ClaimOutcome::Success

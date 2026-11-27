@@ -9,11 +9,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
 
+use crate::model::{Account, AuthProgress, Origin, PendingAuth, StartAuth};
+use crate::net::http_client;
 use crate::store;
-use crate::wb::client;
-use crate::wb::model::{
-    Account, AuthGrant, AuthPoll, AuthProgress, Origin, PendingAuth, Profile, StartAuth,
-};
+
+use super::model::{AuthGrant, AuthPoll, Profile};
+use super::protocol as client;
 
 /// 一次授权会话的有效期：10 分钟（01 §F2）。
 pub const AUTH_TTL_MS: i64 = 10 * 60 * 1000;
@@ -111,7 +112,7 @@ pub async fn begin(manager: &AuthManager, expected_uid: Option<String>) -> Resul
         return Ok(start);
     }
 
-    let http = client::http_client()?;
+    let http = http_client()?;
     let session = client::begin_auth(&http).await?;
     let created_at = now_ms();
     let pending = PendingAuth {
@@ -140,7 +141,7 @@ pub async fn poll(manager: &AuthManager) -> Result<AuthProgress> {
         return Ok(AuthProgress::Expired);
     }
 
-    let http = client::http_client()?;
+    let http = http_client()?;
     match client::poll_auth(&http, &pending.state).await? {
         AuthPoll::Pending { http_status, code } => Ok(AuthProgress::Pending { http_status, code }),
         AuthPoll::Failed {

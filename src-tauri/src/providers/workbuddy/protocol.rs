@@ -1,15 +1,16 @@
-//! ★ 唯一网络层。
+//! ★ WorkBuddy 协议层。
 //!
-//! 硬约束（AGENTS.md #2）：所有 URL、header 名、响应字段名只允许出现在本文件。
-//! 其他模块只能通过本文件的公开函数访问网络，不得拼 URL、不得写 header 名。
+//! 硬约束（AGENTS.md #2）：本供应商的所有 URL、header 名、响应字段名只允许
+//! 出现在本文件。其他模块只能通过本文件的公开函数访问网络。
+//! 通用 HTTP 配置（UA、超时）在 `crate::net`，不放在这里。
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 
-use crate::wb::model::{
+use super::model::{
     AccountMeta, Attempt, AuthGrant, AuthPoll, AuthSession, CheckinStatus, ClaimReport, Credential,
     Profile, StatusReport,
 };
@@ -48,17 +49,6 @@ const DEFAULT_DOMAINS: &[&str] = &["www.workbuddy.cn", "www.codebuddy.cn", "www.
 const LOGIN_PENDING_CODE: i64 = 11217;
 /// daily-checkin 在「今天已签到」时的业务码（HTTP 400 携带）。
 const ALREADY_CHECKED_IN_CODE: i64 = 10001;
-
-/// 客户端校验 UA 是否像浏览器，这里用桌面 Chrome 的 UA。
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-
-pub fn http_client() -> Result<Client> {
-    Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(20))
-        .build()
-        .context("构建 HTTP 客户端失败")
-}
 
 // ---------- 授权 ----------
 
@@ -433,7 +423,7 @@ pub fn redact(value: &Value) -> Value {
             for (k, v) in map {
                 if is_secret_key(k) {
                     let masked = match v.as_str() {
-                        Some(s) => json!(crate::wb::model::mask(s)),
+                        Some(s) => json!(crate::model::mask(s)),
                         None => json!("****"),
                     };
                     out.insert(k.clone(), masked);

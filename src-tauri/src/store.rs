@@ -17,7 +17,8 @@ use anyhow::{Context, Result, anyhow};
 use keyring::Entry;
 use serde::Serialize;
 
-use crate::wb::model::{Account, AccountMeta, Credential, Origin, PendingAuth};
+use crate::model::{Account, Origin, PendingAuth};
+use crate::providers::workbuddy::model::{AccountMeta, Credential};
 
 /// 旧版 Keychain 服务名；只在一次性迁移时读取。
 const LEGACY_KEYCHAIN_SERVICE: &str = "app.wbcheckin.credentials";

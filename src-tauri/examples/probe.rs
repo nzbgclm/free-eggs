@@ -5,18 +5,20 @@
 //!   cargo run --manifest-path src-tauri/Cargo.toml --example probe -- status <uid>
 //!   cargo run --manifest-path src-tauri/Cargo.toml --example probe -- claim <uid>
 //!
-//! 本文件不写任何 URL / header 名 / 响应字段名——全部来自 `wb::client`。
+//! 本文件不写任何 URL / header 名 / 响应字段名——全部来自
+//! `providers/workbuddy`（协议字面量在它的 `protocol.rs`）。
 //! 输出中的 token 一律打码；凭证只写本机 0600 文件。
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
-use wb_checkin_lib::store;
-use wb_checkin_lib::wb::client;
-use wb_checkin_lib::wb::model::{
-    Account, AuthPoll, AuthSession, CheckinStatus, ClaimReport, Origin, Profile, StatusReport, mask,
+use wb_checkin_lib::model::{Account, Origin, mask};
+use wb_checkin_lib::providers::workbuddy as client;
+use wb_checkin_lib::providers::workbuddy::model::{
+    AuthPoll, AuthSession, CheckinStatus, ClaimReport, Profile, StatusReport,
 };
+use wb_checkin_lib::store;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -224,7 +226,7 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
     println!(
         "domain     : {}",
         if domain.is_empty() {
-            "（响应未给出；status 将探测 www.workbuddy.cn / www.codebuddy.cn / www.codebuddy.ai）"
+            "（响应未给出；status 将按默认域依次探测）"
         } else {
             &domain
         }
