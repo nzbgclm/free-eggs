@@ -22,7 +22,9 @@ const expectedUid = ref<string | null>(null);
 const statuses = reactive<Record<string, CheckinState>>({});
 const claiming = reactive(new Set<string>());
 let toastTimer: number | undefined;
-let lastFocus = Date.now();
+/// 窗口重新获得焦点时，距上次刷新不足这个间隔就跳过，避免频繁切窗口反复打接口。
+const FOCUS_REFRESH_MS = 5 * 60 * 1000;
+let lastRefreshAt = Date.now();
 
 onMounted(async () => {
   window.addEventListener("focus", onWindowFocus);
@@ -43,11 +45,9 @@ onBeforeUnmount(() => {
   window.removeEventListener("focus", onWindowFocus);
 });
 
-/// 从浏览器/别的 App 切回来时刷新一遍，外部签到过也能及时反映。
+/// 从浏览器/别的 App 切回来时刷新，但最多每 5 分钟一次。
 async function onWindowFocus() {
-  const now = Date.now();
-  if (now - lastFocus < 1500) return;
-  lastFocus = now;
+  if (Date.now() - lastRefreshAt < FOCUS_REFRESH_MS) return;
   await refresh();
   const uids = accounts.value
     .filter((account) => account.enabled && account.has_credential)
@@ -59,6 +59,7 @@ async function refresh(initial = false) {
   if (initial) loading.value = true;
   try {
     accounts.value = await api.listAccounts();
+    lastRefreshAt = Date.now();
     error.value = "";
     primeStatuses();
   } catch (err) {

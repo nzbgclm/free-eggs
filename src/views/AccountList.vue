@@ -52,12 +52,12 @@ function statusMeta(uid: string): string {
   if (!view) return "";
   if (view.checkedIn) {
     const today = view.todayCredit > 0 ? ` · 今日 +${view.todayCredit}` : "";
-    return `连续 ${view.streakDays} 天 · 累计 ${view.totalCredits} 分${today}`;
+    return `连续 ${view.streakDays} 天${today}`;
   }
   if (!view.active) {
     return `活动时间 ${view.startTime} ~ ${view.endTime}`;
   }
-  return `连续 ${view.streakDays} 天 · 累计 ${view.totalCredits} 分 · 今日可得 +${view.dailyCredit}`;
+  return `连续 ${view.streakDays} 天 · 今日可得 +${view.dailyCredit}`;
 }
 
 function claimLabel(uid: string): string {
@@ -114,10 +114,6 @@ function askRemove(account: AccountView) {
   }, 3200);
 }
 
-function shortUid(uid: string) {
-  return uid.length > 14 ? `${uid.slice(0, 8)}…${uid.slice(-4)}` : uid;
-}
-
 function initial(account: AccountView) {
   return (account.nickname || account.domain || "?").slice(0, 1).toUpperCase();
 }
@@ -157,6 +153,13 @@ function expiryClass(account: AccountView) {
   }
   return "ok";
 }
+
+function detailTitle(account: AccountView) {
+  const bits = [account.nickname || "未命名账号", account.uid, account.domain || "域名未知"];
+  bits.push(expiryText(account));
+  if (account.last_refresh_at) bits.push(`授权于 ${dateText(account.last_refresh_at)}`);
+  return bits.join(" · ");
+}
 </script>
 
 <template>
@@ -184,6 +187,7 @@ function expiryClass(account: AccountView) {
         :key="account.uid"
         class="row"
         :class="{ disabled: !account.enabled }"
+        :title="detailTitle(account)"
       >
         <div class="avatar" :style="{ background: hue(account.uid) }">
           {{ initial(account) }}
@@ -192,18 +196,10 @@ function expiryClass(account: AccountView) {
         <div class="main">
           <div class="line1">
             <strong>{{ account.nickname || "未命名账号" }}</strong>
-            <span class="tag">{{ account.domain || "域名未知" }}</span>
             <span v-if="!account.enabled" class="tag off">已停用</span>
-          </div>
-
-          <div class="line2">
-            <span class="mono">{{ shortUid(account.uid) }}</span>
-            <span class="sep">·</span>
-            <span :class="['cred', expiryClass(account)]">{{ expiryText(account) }}</span>
-            <template v-if="account.last_refresh_at">
-              <span class="sep">·</span>
-              <span>授权于 {{ dateText(account.last_refresh_at) }}</span>
-            </template>
+            <span v-if="expiryClass(account) !== 'ok'" class="tag warn">
+              {{ expiryText(account) }}
+            </span>
           </div>
 
           <div class="line3">
@@ -416,6 +412,12 @@ h1 {
 }
 
 .tag.off {
+  color: #b4541e;
+  border-color: rgba(180, 84, 30, 0.28);
+  background: rgba(180, 84, 30, 0.08);
+}
+
+.tag.warn {
   color: #b4541e;
   border-color: rgba(180, 84, 30, 0.28);
   background: rgba(180, 84, 30, 0.08);
