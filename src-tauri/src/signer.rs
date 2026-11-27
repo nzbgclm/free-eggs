@@ -75,7 +75,10 @@ pub async fn run_slot(concurrency: usize, slot: Option<Slot>) -> Result<Vec<Sign
     for handle in handles {
         let result = handle.await.context("签到任务异常退出")??;
         // 日志失败不应打断整轮签到，但要把原因带在结果里。
-        if let Err(err) = append_log(&result) {
+        // 同一天已经记过成功/已签的账号，不再重复写「今日已签」。
+        let duplicate = result.outcome == SignOutcome::Already
+            && log::handled_today(&result.provider, &result.uid);
+        if !duplicate && let Err(err) = append_log(&result) {
             eprintln!("写签到日志失败：{err:#}");
         }
         results.push(result);

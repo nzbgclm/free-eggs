@@ -18,6 +18,11 @@ pub fn run() {
     let codearts_auth =
         providers::codearts::auth::AuthManager::new().expect("初始化 CodeArts 授权管理器失败");
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_opener::init())
         // 授权会话在启动时从 auth_pending.json 恢复（F2 跨重启）。
         .manage(providers::workbuddy::auth::AuthManager::load())
@@ -97,6 +102,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 tauri::async_runtime::spawn(async move {
                     match signer::run(3).await {
                         Ok(results) => {
+                            commands::notify_batch(&handle, &results);
                             let mut success = 0usize;
                             let mut already = 0usize;
                             for result in &results {

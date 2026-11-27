@@ -6,6 +6,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::model::{Account, AccountView, AuthProgress, StartAuth};
@@ -377,8 +378,33 @@ pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
 
 /// 一键签到：对所有启用账号跑一轮，行为与 headless 完全一致。
 #[tauri::command]
-pub async fn claim_all() -> Result<Vec<SignResult>, CommandError> {
-    signer::run(3).await.map_err(CommandError::from)
+pub async fn claim_all(app: AppHandle) -> Result<Vec<SignResult>, CommandError> {
+    let results = signer::run(3).await.map_err(CommandError::from)?;
+    notify_batch(&app, &results);
+    Ok(results)
+}
+
+/// 批量结束后发一条系统通知；未授权或被拒绝时静默失败。
+pub(crate) fn notify_batch(app: &AppHandle, results: &[SignResult]) {
+    let success = results
+        .iter()
+        .filter(|result| result.outcome == signer::SignOutcome::Success)
+        .count();
+    let already = results
+        .iter()
+        .filter(|result| result.outcome == signer::SignOutcome::Already)
+        .count();
+    let failed = results.len().saturating_sub(success + already);
+    let mut body = format!("成功 {success} · 已签 {already}");
+    if failed > 0 {
+        body.push_str(&format!(" · 失败 {failed}"));
+    }
+    let _ = app
+        .notification()
+        .builder()
+        .title("FreeEggs 签到完成")
+        .body(body)
+        .show();
 }
 
 // ---------- 调度与日志（M2） ----------
@@ -436,12 +462,37 @@ pub fn list_sign_logs(limit: usize) -> Result<Vec<Value>, CommandError> {
     }
     let text = std::fs::read_to_string(&path)
         .map_err(|err| CommandError::new("error", err.to_string()))?;
-    let mut rows: Vec<Value> = text
+    // 同一账号同一天只保留一条：成功的优先，否则保留第一次「今日已签」。
+    let mut rows: Vec<Value> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for row in text
         .lines()
-        .rev()
-        .take(limit)
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    rows.reverse();
-    Ok(rows)
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let key = (
+            row.get("provider").and_then(Value::as_str),
+            row.get("uid").and_then(Value::as_str),
+            crate::log::entry_day(&row),
+        );
+        let (Some(provider), Some(uid), Some(day)) = key else {
+            rows.push(row);
+            continue;
+        };
+        let key = format!("{provider}:{uid}:{day}");
+        let success = row.get("outcome").and_then(Value::as_str) == Some("success");
+        match index.get(&key) {
+            Some(&at) => {
+                let existing = rows[at].get("outcome").and_then(Value::as_str) == Some("success");
+                if success && !existing {
+                    rows[at] = row;
+                }
+            }
+            None => {
+                index.insert(key, rows.len());
+                rows.push(row);
+            }
+        }
+    }
+    let start = rows.len().saturating_sub(limit);
+    Ok(rows.split_off(start))
 }

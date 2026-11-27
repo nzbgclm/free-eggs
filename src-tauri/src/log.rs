@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use chrono::{Local, TimeZone};
 use serde_json::Value;
 
 use crate::model::mask;
@@ -23,6 +24,36 @@ const SECRET_HINTS: [&str; 8] = [
 
 pub fn sign_log_path() -> PathBuf {
     crate::store::data_dir().join("sign_log.jsonl")
+}
+
+/// 今天是否已有该账号的成功/已签记录：避免每次手动跑都追加一条重复的「今日已签」。
+pub fn handled_today(provider: &str, uid: &str) -> bool {
+    let Ok(text) = fs::read_to_string(sign_log_path()) else {
+        return false;
+    };
+    let today = Local::now().date_naive();
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|row| {
+            row.get("provider").and_then(Value::as_str) == Some(provider)
+                && row.get("uid").and_then(Value::as_str) == Some(uid)
+                && matches!(
+                    row.get("outcome").and_then(Value::as_str),
+                    Some("success" | "already")
+                )
+                && row
+                    .get("at")
+                    .and_then(Value::as_i64)
+                    .and_then(|ms| Local.timestamp_millis_opt(ms).single())
+                    .is_some_and(|dt| dt.date_naive() == today)
+        })
+}
+
+/// 日志行所属的本地日期（用于按「账号/天」折叠）。
+pub fn entry_day(value: &Value) -> Option<String> {
+    let ms = value.get("at").and_then(Value::as_i64)?;
+    let dt = Local.timestamp_millis_opt(ms).single()?;
+    Some(dt.format("%Y-%m-%d").to_string())
 }
 
 /// 递归脱敏：键名命中敏感词的值只保留前 4 后 4；嵌套数组/对象同样处理。

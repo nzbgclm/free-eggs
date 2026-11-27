@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
+import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import {
   api,
   errorKind,
@@ -36,6 +37,7 @@ const FOCUS_REFRESH_MS = 5 * 60 * 1000;
 let lastRefreshAt = Date.now();
 
 onMounted(async () => {
+  void ensureNotificationPermission();
   window.addEventListener("focus", onWindowFocus);
   unlistenSignAll = await listen<{ total: number; success: number; already: number }>(
     "sign-all-done",
@@ -57,6 +59,16 @@ onMounted(async () => {
     error.value = errorMessage(err);
   }
 });
+
+async function ensureNotificationPermission() {
+  try {
+    if (!(await isPermissionGranted())) {
+      await requestPermission();
+    }
+  } catch {
+    // 平台不支持通知时忽略，不影响主流程。
+  }
+}
 
 onBeforeUnmount(() => {
   window.removeEventListener("focus", onWindowFocus);
@@ -88,7 +100,7 @@ async function refresh(initial = false) {
 }
 
 /// 只补查还没有状态的账号；编辑备注、增删之后不会重复打接口。
-async function primeStatuses() {
+async function primeStatuses(force = false) {
   const pending: string[] = [];
   for (const account of accounts.value) {
     if (!account.enabled) {
@@ -104,7 +116,7 @@ async function primeStatuses() {
       continue;
     }
     const current = statuses[account.uid];
-    if (!current || current.state === "disabled") pending.push(account.uid);
+    if (force || !current || current.state === "disabled") pending.push(account.uid);
   }
   if (pending.length > 0) await loadStatuses(pending);
 }
@@ -129,8 +141,8 @@ async function claimAll() {
     if (inactive > 0) parts.push(`未开放 ${inactive}`);
     if (failed > 0) parts.push(`需处理 ${failed}`);
     flash(`一键签到完成：${parts.join("，")}`);
-    for (const key of Object.keys(statuses)) delete statuses[key];
-    await primeStatuses();
+    // 保留旧状态直到新状态返回，避免中途把「一键签到」重新点亮。
+    await primeStatuses(true);
   } catch (err) {
     error.value = errorMessage(err);
   } finally {
@@ -146,8 +158,8 @@ async function manualRefresh() {
     accounts.value = await api.listAccounts();
     lastRefreshAt = Date.now();
     error.value = "";
-    for (const key of Object.keys(statuses)) delete statuses[key];
-    await primeStatuses();
+    // 不先清空状态：清空会让所有账号短暂变成「未知」，一键签到又变为可点。
+    await primeStatuses(true);
   } catch (err) {
     error.value = errorMessage(err);
   } finally {
@@ -168,7 +180,8 @@ async function loadStatuses(uids: string[]) {
 }
 
 async function loadStatus(uid: string) {
-  statuses[uid] = { state: "loading" };
+  // 已有结果时不要先切成 loading：刷新期间按钮/徽标应保持旧值，完成后一次性更新。
+  if (statuses[uid]?.state !== "ready") statuses[uid] = { state: "loading" };
   try {
     statuses[uid] = { state: "ready", view: await api.checkinStatus(uid) };
   } catch (err) {

@@ -6,6 +6,11 @@ import {
   type ScheduleStatus,
   type SignLogEntry,
 } from "../api";
+import {
+  disable as disableAutostart,
+  enable as enableAutostart,
+  isEnabled as isAutostartEnabled,
+} from "@tauri-apps/plugin-autostart";
 import { maskAccountIds, setMaskAccountIds } from "../prefs";
 
 type Tab = "general" | "logs" | "about";
@@ -21,6 +26,8 @@ const tabs: { id: Tab; label: string }[] = [
 ];
 
 const schedule = ref<ScheduleStatus | null>(null);
+const autostart = ref(false);
+const autostartBusy = ref(false);
 const busy = ref(false);
 const notice = ref("");
 
@@ -94,8 +101,37 @@ function logTime(ms: number) {
   });
 }
 
+async function loadAutostart() {
+  if (props.mobile) return;
+  try {
+    autostart.value = await isAutostartEnabled();
+  } catch {
+    autostart.value = false;
+  }
+}
+
+async function toggleAutostart() {
+  if (autostartBusy.value) return;
+  autostartBusy.value = true;
+  notice.value = "";
+  try {
+    if (autostart.value) {
+      await disableAutostart();
+    } else {
+      await enableAutostart();
+    }
+    autostart.value = await isAutostartEnabled();
+    notice.value = autostart.value ? "已开启开机自动启动" : "已关闭开机自动启动";
+  } catch (err) {
+    notice.value = errorMessage(err);
+  } finally {
+    autostartBusy.value = false;
+  }
+}
+
 onMounted(() => {
   void loadSchedule();
+  void loadAutostart();
 });
 </script>
 
@@ -174,6 +210,24 @@ onMounted(() => {
       <template v-if="tab === 'general'">
         <h1>通用</h1>
         <p class="lead">自动化与运行方式</p>
+        <div v-if="!props.mobile" class="card">
+          <div class="row">
+            <div class="text">
+              <strong>开机自动启动</strong>
+              <span>登录 macOS 后自动在菜单栏启动 FreeEggs；不需要时可随时关闭。</span>
+            </div>
+            <button
+              class="switch"
+              :class="{ on: autostart }"
+              role="switch"
+              :aria-checked="autostart"
+              :disabled="autostartBusy"
+              @click="toggleAutostart"
+            >
+              <span class="knob"></span>
+            </button>
+          </div>
+        </div>
         <div v-if="!props.mobile" class="card">
           <div class="row">
             <div class="text">
@@ -558,9 +612,10 @@ h1 {
 
 .log-row {
   display: grid;
-  grid-template-columns: 88px 1fr 76px auto auto;
+  grid-template-columns: 88px minmax(0, 1fr) 80px 86px 56px;
   gap: 10px;
   align-items: center;
+  justify-items: start;
   padding: 9px 2px;
   border-bottom: 1px solid var(--line);
   font-size: 12px;
