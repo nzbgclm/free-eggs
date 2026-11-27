@@ -280,7 +280,7 @@ async function saveNote(uid: string, note: string | null) {
       <div class="brand">
         <span class="mark">WB</span>
         <div class="brand-text">
-          <strong>WBCheckin</strong>
+          <strong>FreeEggs</strong>
           <span>多供应商账号签到</span>
         </div>
       </div>

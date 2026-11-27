@@ -12,16 +12,16 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde_json::Value;
-use wb_checkin_lib::model::{Account, Origin, mask};
-use wb_checkin_lib::net;
-use wb_checkin_lib::providers::codearts;
-use wb_checkin_lib::providers::workbuddy as client;
-use wb_checkin_lib::providers::workbuddy::model::{
+use free_eggs_lib::model::{Account, Origin, mask};
+use free_eggs_lib::net;
+use free_eggs_lib::providers::codearts;
+use free_eggs_lib::providers::workbuddy as client;
+use free_eggs_lib::providers::workbuddy::model::{
     AuthPoll, AuthSession, CheckinStatus, ClaimReport, Profile, StatusReport,
 };
-use wb_checkin_lib::providers::{self, Provider, ProviderCredential};
-use wb_checkin_lib::store;
+use free_eggs_lib::providers::{self, Provider, ProviderCredential};
+use free_eggs_lib::store;
+use serde_json::Value;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_TIMEOUT: Duration = Duration::from_secs(600);
@@ -314,13 +314,13 @@ async fn cmd_codearts_auth(no_open: bool) -> Result<()> {
             bail!("等待登录超时（10 分钟），请重新运行 probe codearts-auth");
         }
         match manager.poll().await? {
-            wb_checkin_lib::model::AuthProgress::Pending { .. } => {
+            free_eggs_lib::model::AuthProgress::Pending { .. } => {
                 if last != "pending" {
                     println!("  · 等待用户在浏览器完成登录 ...");
                     last = "pending".to_string();
                 }
             }
-            wb_checkin_lib::model::AuthProgress::Done { account } => {
+            free_eggs_lib::model::AuthProgress::Done { account } => {
                 println!("[3/3] 授权成功");
                 println!("uid        : {}", account.uid);
                 println!("nickname   : {}", account.nickname);
@@ -337,16 +337,16 @@ async fn cmd_codearts_auth(no_open: bool) -> Result<()> {
                 println!("  probe codearts-status {}", account.uid);
                 return Ok(());
             }
-            wb_checkin_lib::model::AuthProgress::Expired => {
+            free_eggs_lib::model::AuthProgress::Expired => {
                 bail!("登录会话已过期，请重新运行 probe codearts-auth");
             }
-            wb_checkin_lib::model::AuthProgress::Failed {
+            free_eggs_lib::model::AuthProgress::Failed {
                 http_status,
                 message,
             } => {
                 bail!("登录失败（HTTP {http_status}）：{message}");
             }
-            wb_checkin_lib::model::AuthProgress::Idle => {
+            free_eggs_lib::model::AuthProgress::Idle => {
                 bail!("登录状态丢失，请重新运行 probe codearts-auth");
             }
         }
@@ -519,7 +519,7 @@ fn load_account(uid: &str) -> Result<Account> {
         .ok_or_else(|| anyhow!("本地没有 uid={uid} 的元数据；请先运行 `probe auth` 完成授权"))
 }
 
-fn load_credential(uid: &str) -> Result<wb_checkin_lib::providers::workbuddy::model::Credential> {
+fn load_credential(uid: &str) -> Result<free_eggs_lib::providers::workbuddy::model::Credential> {
     match store::load_credential(Provider::WorkBuddy, uid).context("读取本机凭证失败")? {
         ProviderCredential::WorkBuddy(credential) => Ok(credential),
         ProviderCredential::CodeArts(_) => bail!("本地凭证类型不是 WorkBuddy"),

@@ -10,7 +10,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 /// LaunchAgent 的 label，同时也是 plist 文件名。
-pub const LABEL: &str = "app.wbcheckin.daily";
+pub const LABEL: &str = "app.freeeggs.daily";
+/// 旧 label：安装/卸载时顺手清掉，避免两个 LaunchAgent 同时存在。
+pub const LEGACY_LABEL: &str = "app.wbcheckin.daily";
 /// 每日三个触发点（时, 分）：主跑、补跑、兜底。
 pub const TRIGGERS: [(u32, u32); 3] = [(6, 0), (7, 30), (9, 0)];
 /// 06:00 窗口内偏移的分钟数上限（06:00–08:00）。
@@ -79,14 +81,36 @@ pub fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
-/// `~/Library/LaunchAgents/app.wbcheckin.daily.plist`
+/// `~/Library/LaunchAgents/app.freeeggs.daily.plist`
 pub fn plist_path() -> PathBuf {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
     home.join("Library/LaunchAgents")
         .join(format!("{LABEL}.plist"))
 }
 
-/// 生成 plist。`program` 一般指 `/Applications/WBCheckin.app/Contents/MacOS/wb-checkin`。
+fn agents_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    home.join("Library/LaunchAgents")
+}
+
+/// 旧 label 的 plist：改名后残留时顺手清掉，避免两个任务同时唤醒。
+fn legacy_plist_path() -> PathBuf {
+    agents_dir().join(format!("{LEGACY_LABEL}.plist"))
+}
+
+fn remove_legacy_agent() {
+    let path = legacy_plist_path();
+    if !path.exists() {
+        return;
+    }
+    let domain = format!("gui/{}", uid());
+    let _ = Command::new("launchctl")
+        .args(["bootout", &domain, &path.to_string_lossy()])
+        .output();
+    let _ = fs::remove_file(&path);
+}
+
+/// 生成 plist。`program` 一般指 `/Applications/FreeEggs.app/Contents/MacOS/freeeggs`。
 pub fn render_plist(program: &Path) -> String {
     let mut intervals = String::new();
     for (hour, minute) in TRIGGERS {
@@ -109,8 +133,8 @@ pub fn render_plist(program: &Path) -> String {
   <array>
 {intervals}  </array>
   <key>RunAtLoad</key><false/>
-  <key>StandardOutPath</key><string>/tmp/wb-checkin.out.log</string>
-  <key>StandardErrorPath</key><string>/tmp/wb-checkin.err.log</string>
+  <key>StandardOutPath</key><string>/tmp/freeeggs.out.log</string>
+  <key>StandardErrorPath</key><string>/tmp/freeeggs.err.log</string>
 </dict>
 </plist>
 "#,
@@ -122,6 +146,7 @@ pub fn render_plist(program: &Path) -> String {
 ///
 /// 必须先写文件再 bootstrap；写失败时不要动已加载的旧任务。
 pub fn install(program: &Path) -> Result<PathBuf> {
+    remove_legacy_agent();
     if !program.is_absolute() {
         bail!(
             "launchd 需要可执行文件的绝对路径，收到 {}",
@@ -155,6 +180,7 @@ pub fn install(program: &Path) -> Result<PathBuf> {
 
 /// 卸载 LaunchAgent（任务不存在也视为成功）。
 pub fn uninstall() -> Result<()> {
+    remove_legacy_agent();
     let path = plist_path();
     let domain = format!("gui/{}", uid());
     let _ = Command::new("launchctl")
@@ -253,9 +279,9 @@ mod tests {
     #[test]
     fn plist_contains_three_triggers_and_headless_arg() {
         let xml = render_plist(Path::new(
-            "/Applications/WBCheckin.app/Contents/MacOS/wb-checkin",
+            "/Applications/FreeEggs.app/Contents/MacOS/freeeggs",
         ));
-        assert!(xml.contains("<string>app.wbcheckin.daily</string>"));
+        assert!(xml.contains("<string>app.freeeggs.daily</string>"));
         assert!(xml.contains("<string>--headless-run</string>"));
         assert!(xml.contains("<key>Hour</key><integer>6</integer>"));
         assert!(xml.contains("<key>Hour</key><integer>7</integer>"));
@@ -266,7 +292,7 @@ mod tests {
 
     #[test]
     fn install_rejects_relative_program() {
-        let err = install(Path::new("wb-checkin")).unwrap_err();
+        let err = install(Path::new("freeeggs")).unwrap_err();
         assert!(err.to_string().contains("绝对路径"));
     }
 }

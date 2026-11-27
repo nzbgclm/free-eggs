@@ -1,5 +1,5 @@
 //! 本地持久化：
-//! - 账号元数据 → `~/Library/Application Support/app.wbcheckin/accounts.json`（**不含 token**）
+//! - 账号元数据 → `~/Library/Application Support/app.freeeggs/accounts.json`（**不含 token**）
 //! - 授权中间态 → 同目录 `auth_pending.json`（state / authUrl / 时间，不含 token）
 //! - 凭证 → 同目录 `credentials.json`（本机 0600；按 uid 存 map，**不进日志/不打印**）
 //!
@@ -11,7 +11,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use anyhow::{Context, Result, anyhow};
 use keyring::Entry;
@@ -30,9 +30,11 @@ const LEGACY_KEYCHAIN_PREFIX: &str = "workbuddy:";
 pub const CREDENTIALS_FILE: &str = "credentials.json";
 
 /// 与 `tauri.conf.json` 的 identifier 保持一致。
-const APP_IDENTIFIER: &str = "app.wbcheckin";
+const APP_IDENTIFIER: &str = "app.freeeggs";
+/// 旧版本的数据目录；首次访问新目录时一次性迁移。
+const LEGACY_APP_IDENTIFIER: &str = "app.wbcheckin";
 /// 仅测试/调试用：覆盖数据目录。
-const DATA_DIR_ENV: &str = "WBCHECKIN_DATA_DIR";
+const DATA_DIR_ENV: &str = "FREEEGGS_DATA_DIR";
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 static CRED_LOCK: Mutex<()> = Mutex::new(());
@@ -223,17 +225,68 @@ fn probe_accounts_path() -> PathBuf {
 
 // ---------- 路径 ----------
 
+fn support_dir(identifier: &str) -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    Path::new(&home)
+        .join("Library")
+        .join("Application Support")
+        .join(identifier)
+}
+
+/// 改名后首次启动：把旧 `app.wbcheckin` 目录里的文件补到新目录，避免丢账号与凭证。
+/// 只在进程内尝试一次；任何失败都只提示，不阻塞后续读写。
+fn migrate_legacy_data_dir(new_dir: &Path) {
+    static MIGRATED: OnceLock<()> = OnceLock::new();
+    MIGRATED.get_or_init(|| {
+        let old_dir = support_dir(LEGACY_APP_IDENTIFIER);
+        if old_dir == new_dir || !old_dir.exists() {
+            return;
+        }
+        // 新目录已经有账号文件就不碰，避免覆盖用户后来重新授权的数据。
+        if new_dir.join("accounts.json").exists() {
+            return;
+        }
+        match copy_missing_files(&old_dir, new_dir) {
+            Ok(0) => {}
+            Ok(count) => eprintln!("已从 {} 迁移 {count} 个数据文件", old_dir.display()),
+            Err(err) => eprintln!("迁移旧数据目录失败：{err:#}"),
+        }
+    });
+}
+
+/// 逐个文件复制，目标已存在则跳过；目录 0700，文件 0600。
+fn copy_missing_files(old_dir: &Path, new_dir: &Path) -> Result<usize> {
+    fs::create_dir_all(new_dir).with_context(|| format!("创建 {} 失败", new_dir.display()))?;
+    fs::set_permissions(new_dir, fs::Permissions::from_mode(0o700)).ok();
+    let mut copied = 0;
+    for entry in
+        fs::read_dir(old_dir).with_context(|| format!("读取 {} 失败", old_dir.display()))?
+    {
+        let entry = entry?;
+        let source = entry.path();
+        if !source.is_file() {
+            continue;
+        }
+        let target = new_dir.join(entry.file_name());
+        if target.exists() {
+            continue;
+        }
+        fs::copy(&source, &target).with_context(|| format!("复制 {} 失败", source.display()))?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).ok();
+        copied += 1;
+    }
+    Ok(copied)
+}
+
 pub fn data_dir() -> PathBuf {
     if let Ok(custom) = std::env::var(DATA_DIR_ENV)
         && !custom.trim().is_empty()
     {
         return PathBuf::from(custom);
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    Path::new(&home)
-        .join("Library")
-        .join("Application Support")
-        .join(APP_IDENTIFIER)
+    let dir = support_dir(APP_IDENTIFIER);
+    migrate_legacy_data_dir(&dir);
+    dir
 }
 
 pub fn accounts_path() -> PathBuf {
@@ -442,7 +495,28 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        std::env::temp_dir().join(format!("wbcheckin-store-test-{nanos}"))
+        std::env::temp_dir().join(format!("freeeggs-store-test-{nanos}"))
+    }
+
+    #[test]
+    fn copies_legacy_data_files_without_overwriting() {
+        let base = temp_dir();
+        let old = base.join("old");
+        let new = base.join("new");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("accounts.json"), "{}").unwrap();
+        fs::write(old.join("credentials.json"), "{}").unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("accounts.json"), "newer").unwrap();
+
+        let copied = copy_missing_files(&old, &new).unwrap();
+        assert_eq!(copied, 1, "只应补缺失的 credentials.json");
+        assert_eq!(
+            fs::read_to_string(new.join("accounts.json")).unwrap(),
+            "newer"
+        );
+        assert!(new.join("credentials.json").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// 旧版 `{uid: {token...}}` 必须升级成 `{provider:uid: {provider, secret}}`，
