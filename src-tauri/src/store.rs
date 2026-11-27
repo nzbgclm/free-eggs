@@ -396,7 +396,7 @@ fn account_from_meta(meta: AccountMeta) -> Account {
             Some(credential.token_expires_at),
             Some(credential.refresh_expires_at),
         ),
-        None => (None, None),
+        Some(ProviderCredential::CodeArts(_)) | None => (None, None),
     };
     Account {
         uid: meta.uid,

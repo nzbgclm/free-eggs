@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import type { AccountView, CheckinState, CheckinView } from "../api";
 
 const props = defineProps<{
@@ -8,7 +8,7 @@ const props = defineProps<{
   claiming: Set<string>;
 }>();
 const emit = defineEmits<{
-  (e: "add"): void;
+  (e: "add", provider: string): void;
   (e: "reauth", uid: string): void;
   (e: "toggle", account: AccountView): void;
   (e: "remove", account: AccountView): void;
@@ -16,6 +16,32 @@ const emit = defineEmits<{
   (e: "claim", account: AccountView): void;
   (e: "refresh-status", uid: string): void;
 }>();
+
+const PROVIDER_ORDER = ["workbuddy", "codearts"];
+const PROVIDER_NAMES: Record<string, string> = {
+  workbuddy: "WorkBuddy",
+  codearts: "CodeArts",
+};
+
+function providerName(provider: string) {
+  return PROVIDER_NAMES[provider] ?? provider;
+}
+
+const groups = computed(() => {
+  const buckets = new Map<string, AccountView[]>();
+  for (const account of props.accounts) {
+    const list = buckets.get(account.provider) ?? [];
+    list.push(account);
+    buckets.set(account.provider, list);
+  }
+  const rank = (provider: string) => {
+    const index = PROVIDER_ORDER.indexOf(provider);
+    return index === -1 ? PROVIDER_ORDER.length : index;
+  };
+  return [...buckets.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b))
+    .map(([provider, accounts]) => ({ provider, accounts }));
+});
 
 function statusOf(uid: string): CheckinState {
   return props.statuses[uid] ?? { state: "loading" };
@@ -169,22 +195,37 @@ function detailTitle(account: AccountView) {
         <h1>账号</h1>
         <p>{{ props.accounts.length }} 个账号 · 凭证只保存在本机（0600 文件）</p>
       </div>
-      <button class="primary" @click="emit('add')">
-        <span class="plus">+</span> 添加账号
-      </button>
+      <div class="add-row">
+        <button class="primary" @click="emit('add', 'workbuddy')">
+          <span class="plus">+</span> WorkBuddy
+        </button>
+        <button class="primary alt" @click="emit('add', 'codearts')">
+          <span class="plus">+</span> CodeArts
+        </button>
+      </div>
     </header>
 
     <div v-if="props.accounts.length === 0" class="empty">
       <div class="empty-art">◎</div>
       <h2>还没有账号</h2>
-      <p>点「添加账号」，在浏览器里登录 WorkBuddy。App 不会读取客户端数据目录。</p>
-      <button class="primary" @click="emit('add')">添加第一个账号</button>
+      <p>在浏览器里登录任一家账号即可添加；App 不会读取客户端数据目录。</p>
+      <div class="add-row">
+        <button class="primary" @click="emit('add', 'workbuddy')">添加 WorkBuddy</button>
+        <button class="primary alt" @click="emit('add', 'codearts')">添加 CodeArts</button>
+      </div>
     </div>
 
-    <ul v-else class="list">
+    <div v-else class="groups">
+      <section v-for="group in groups" :key="group.provider" class="group">
+        <header class="group-head">
+          <span class="provider-name">{{ providerName(group.provider) }}</span>
+          <span class="provider-count">{{ group.accounts.length }} 个账号</span>
+          <button class="ghost-add" @click="emit('add', group.provider)">＋ 添加</button>
+        </header>
+        <ul class="list">
       <li
-        v-for="account in props.accounts"
-        :key="account.uid"
+        v-for="account in group.accounts"
+        :key="`${account.provider}:${account.uid}`"
         class="row"
         :class="{ disabled: !account.enabled }"
         :title="detailTitle(account)"
@@ -261,7 +302,9 @@ function detailTitle(account: AccountView) {
           </button>
         </div>
       </li>
-    </ul>
+        </ul>
+      </section>
+    </div>
   </section>
 </template>
 
@@ -306,6 +349,70 @@ h1 {
 
 .primary:hover {
   background: var(--accent-hover);
+}
+
+.primary.alt {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  box-shadow: none;
+}
+
+.primary.alt:hover {
+  background: var(--hover);
+}
+
+.add-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.provider-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.provider-count {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ghost-add {
+  margin-left: auto;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ghost-add:hover {
+  color: var(--text);
+  border-color: var(--line);
+  background: var(--soft);
 }
 
 .plus {

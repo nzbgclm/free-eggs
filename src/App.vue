@@ -19,6 +19,7 @@ const toast = ref("");
 const showAdd = ref(false);
 const initialAuth = ref<StartAuth | null>(null);
 const expectedUid = ref<string | null>(null);
+const addProvider = ref("workbuddy");
 const statuses = reactive<Record<string, CheckinState>>({});
 const claiming = reactive(new Set<string>());
 let toastTimer: number | undefined;
@@ -77,10 +78,8 @@ function primeStatuses() {
       statuses[account.uid] = { state: "disabled" };
       continue;
     }
-    if (
-      !account.has_credential ||
-      (account.token_expires_at && account.token_expires_at < Date.now())
-    ) {
+    // 是否过期交给后端判断：CodeArts 的临时凭证只有 1 小时，但能自动续期。
+    if (!account.has_credential) {
       statuses[account.uid] = {
         state: "auth",
         message: "授权已过期，请重新授权",
@@ -147,7 +146,8 @@ function flash(message: string) {
   toastTimer = window.setTimeout(() => (toast.value = ""), 2200);
 }
 
-function openAdd() {
+function openAdd(provider = "workbuddy") {
+  addProvider.value = provider;
   expectedUid.value = null;
   initialAuth.value = null;
   error.value = "";
@@ -155,7 +155,9 @@ function openAdd() {
 }
 
 function reauth(uid: string) {
-  expectedUid.value = uid;
+  const account = accounts.value.find((item) => item.uid === uid);
+  addProvider.value = account?.provider ?? "workbuddy";
+  expectedUid.value = addProvider.value === "workbuddy" ? uid : null;
   initialAuth.value = null;
   error.value = "";
   showAdd.value = true;
@@ -208,7 +210,7 @@ async function saveNote(uid: string, note: string | null) {
         <span class="mark">WB</span>
         <div class="brand-text">
           <strong>WBCheckin</strong>
-          <span>WorkBuddy 多账号签到</span>
+          <span>多供应商账号签到</span>
         </div>
       </div>
       <div class="stage">M1 · 账号管理</div>
@@ -241,6 +243,7 @@ async function saveNote(uid: string, note: string | null) {
 
     <AddAccount
       v-if="showAdd"
+      :provider="addProvider"
       :initial="initialAuth"
       :expected-uid="expectedUid"
       @close="showAdd = false"

@@ -11,6 +11,7 @@ use crate::model::{Account, AccountView, AuthProgress, StartAuth};
 use crate::net;
 use crate::providers::{
     self, Provider, ProviderCredential,
+    codearts::auth::AuthManager as CodeArtsAuth,
     workbuddy::auth::{self, AuthManager},
 };
 use crate::store;
@@ -79,6 +80,7 @@ pub fn pending_auth(manager: State<'_, AuthManager>) -> Option<StartAuth> {
 pub async fn begin_add_account(
     app: AppHandle,
     manager: State<'_, AuthManager>,
+    codearts: State<'_, CodeArtsAuth>,
     provider: Option<String>,
     expected_uid: Option<String>,
 ) -> Result<StartAuth, CommandError> {
@@ -87,10 +89,10 @@ pub async fn begin_add_account(
         Some(value) => Provider::parse(value)
             .ok_or_else(|| CommandError::new("unsupported", "未知的供应商"))?,
     };
-    if provider != Provider::WorkBuddy {
-        return Err(CommandError::new("unsupported", "该供应商暂未接入授权"));
-    }
-    let mut start = auth::begin(manager.inner(), expected_uid).await?;
+    let mut start = match provider {
+        Provider::WorkBuddy => auth::begin(manager.inner(), expected_uid).await?,
+        Provider::CodeArts => codearts.inner().begin().await?,
+    };
     if !start.resumed {
         // 自动打开失败不致命：前端仍会展示链接与「打开浏览器」按钮。
         start.opened = app
@@ -105,13 +107,22 @@ pub async fn begin_add_account(
 #[tauri::command]
 pub async fn poll_add_account(
     manager: State<'_, AuthManager>,
+    codearts: State<'_, CodeArtsAuth>,
+    provider: Option<String>,
 ) -> Result<AuthProgress, CommandError> {
-    Ok(auth::poll(manager.inner()).await?)
+    match provider.as_deref() {
+        Some("codearts") => Ok(codearts.inner().poll().await?),
+        _ => Ok(auth::poll(manager.inner()).await?),
+    }
 }
 
 #[tauri::command]
-pub fn cancel_add_account(manager: State<'_, AuthManager>) {
+pub fn cancel_add_account(
+    manager: State<'_, AuthManager>,
+    codearts: State<'_, CodeArtsAuth>,
+) {
     manager.clear();
+    codearts.cancel();
 }
 
 /// 只允许打开当前 pending 会话自己的 authUrl，避免变成任意 URL 打开器。
@@ -119,12 +130,19 @@ pub fn cancel_add_account(manager: State<'_, AuthManager>) {
 pub fn open_pending_auth(
     app: AppHandle,
     manager: State<'_, AuthManager>,
+    codearts: State<'_, CodeArtsAuth>,
+    provider: Option<String>,
 ) -> Result<(), CommandError> {
-    let Some(pending) = manager.snapshot() else {
+    let url = if provider.as_deref() == Some("codearts") {
+        codearts.inner().pending_url()
+    } else {
+        manager.snapshot().map(|pending| pending.auth_url)
+    };
+    let Some(url) = url else {
         return Err(not_found("没有进行中的授权会话"));
     };
     app.opener()
-        .open_url(pending.auth_url, None::<&str>)
+        .open_url(url, None::<&str>)
         .map_err(|e| CommandError::new("open_failed", format!("打开浏览器失败: {e}")))
 }
 
@@ -198,24 +216,48 @@ pub struct ClaimResult {
     pub http_status: u16,
 }
 
-fn load_checked_account(uid: &str) -> Result<(Account, ProviderCredential), CommandError> {
-    let account = store::find_account_by_uid(uid)?.ok_or_else(|| not_found("本地没有这个账号"))?;
+async fn load_checked_account(
+    uid: &str,
+) -> Result<(Account, ProviderCredential), CommandError> {
+    let mut account =
+        store::find_account_by_uid(uid)?.ok_or_else(|| not_found("本地没有这个账号"))?;
     if !account.enabled {
         return Err(CommandError::new("disabled", "账号已停用"));
     }
     let credential = store::load_credential(account.provider, uid)
         .map_err(|_| CommandError::new("auth_expired", "本地没有这个账号的凭证，请重新授权"))?;
-    if let Some(expires_at) = credential.expires_at()
-        && expires_at <= auth::now_ms()
+    if let ProviderCredential::WorkBuddy(workbuddy) = &credential
+        && workbuddy.token_expires_at <= auth::now_ms()
     {
         return Err(CommandError::new("auth_expired", "授权已过期，请重新授权"));
     }
+    // CodeArts 的临时 AK/SK 只有 1 小时，命中续期窗口时先刷新再发业务请求。
+    let credential = match credential {
+        ProviderCredential::CodeArts(codearts) => {
+            let http = net::http_client()?;
+            match crate::providers::codearts::auth::ensure_valid(&http, uid, &codearts).await {
+                Ok(fresh) => {
+                    // 续期成功后同步账号里的过期时间，列表就不会误显示“已过期”。
+                    account.token_expires_at = Some(fresh.expires_at);
+                    store::upsert_account(account.clone())?;
+                    ProviderCredential::CodeArts(fresh)
+                }
+                Err(_) => {
+                    return Err(CommandError::new(
+                        "auth_expired",
+                        "CodeArts 授权已过期，请重新授权",
+                    ));
+                }
+            }
+        }
+        other => other,
+    };
     Ok((account, credential))
 }
 
 #[tauri::command]
 pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
-    let (account, credential) = load_checked_account(&uid)?;
+    let (account, credential) = load_checked_account(&uid).await?;
     let http = net::http_client()?;
     let report = providers::status(&http, &account, &credential).await?;
     if report.http_status == 401 {
@@ -246,7 +288,7 @@ pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
 
 #[tauri::command]
 pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
-    let (account, credential) = load_checked_account(&uid)?;
+    let (account, credential) = load_checked_account(&uid).await?;
     let http = net::http_client()?;
     let report = providers::claim(&http, &account, &credential).await?;
 

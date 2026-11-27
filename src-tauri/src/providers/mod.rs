@@ -4,6 +4,7 @@
 //! `protocol.rs`。上层（commands / signer / UI）只依赖这里的能力表与
 //! 通用结果，不出现 `if provider == "..."` 的协议分支。
 
+pub mod codearts;
 pub mod workbuddy;
 
 use anyhow::Result;
@@ -11,7 +12,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Account;
-use workbuddy::model::{ClaimReport, Credential, StatusReport};
+use workbuddy::model::{ClaimReport, StatusReport};
 
 /// 编译期固定的供应商集合。接入新一家时在这里加变体，
 /// `match` 会强制补齐所有分派点。
@@ -21,6 +22,8 @@ pub enum Provider {
     #[default]
     #[serde(rename = "workbuddy")]
     WorkBuddy,
+    #[serde(rename = "codearts")]
+    CodeArts,
 }
 
 impl Provider {
@@ -28,6 +31,7 @@ impl Provider {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "" | "workbuddy" => Some(Self::WorkBuddy),
+            "codearts" => Some(Self::CodeArts),
             _ => None,
         }
     }
@@ -35,6 +39,7 @@ impl Provider {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WorkBuddy => "workbuddy",
+            Self::CodeArts => "codearts",
         }
     }
 
@@ -44,6 +49,13 @@ impl Provider {
                 can_query_status: true,
                 can_claim: true,
                 shows_streak: true,
+                shows_credit: true,
+                browser_auth: true,
+            },
+            Self::CodeArts => Capabilities {
+                can_query_status: true,
+                can_claim: true,
+                shows_streak: false,
                 shows_credit: true,
                 browser_auth: true,
             },
@@ -67,13 +79,16 @@ pub struct Capabilities {
 #[serde(tag = "provider", content = "secret")]
 pub enum ProviderCredential {
     #[serde(rename = "workbuddy")]
-    WorkBuddy(Credential),
+    WorkBuddy(workbuddy::model::Credential),
+    #[serde(rename = "codearts")]
+    CodeArts(codearts::model::Credential),
 }
 
 impl ProviderCredential {
     pub fn provider(&self) -> Provider {
         match self {
             Self::WorkBuddy(_) => Provider::WorkBuddy,
+            Self::CodeArts(_) => Provider::CodeArts,
         }
     }
 
@@ -81,6 +96,7 @@ impl ProviderCredential {
     pub fn expires_at(&self) -> Option<i64> {
         match self {
             Self::WorkBuddy(credential) => Some(credential.token_expires_at),
+            Self::CodeArts(credential) => Some(credential.expires_at),
         }
     }
 }
@@ -89,6 +105,7 @@ impl std::fmt::Debug for ProviderCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::WorkBuddy(credential) => f.debug_tuple("WorkBuddy").field(credential).finish(),
+            Self::CodeArts(credential) => f.debug_tuple("CodeArts").field(credential).finish(),
         }
     }
 }
@@ -106,6 +123,14 @@ pub async fn status(
         (Provider::WorkBuddy, ProviderCredential::WorkBuddy(credential)) => {
             workbuddy::status(client, &account.to_meta(), credential).await
         }
+        (Provider::CodeArts, ProviderCredential::CodeArts(credential)) => {
+            codearts::status(client, account, credential).await
+        }
+        (provider, credential) => Err(anyhow::anyhow!(
+            "账号供应商 {} 与凭证类型 {} 不一致",
+            provider.as_str(),
+            credential.provider().as_str()
+        )),
     }
 }
 
@@ -118,5 +143,13 @@ pub async fn claim(
         (Provider::WorkBuddy, ProviderCredential::WorkBuddy(credential)) => {
             workbuddy::claim(client, &account.to_meta(), credential).await
         }
+        (Provider::CodeArts, ProviderCredential::CodeArts(credential)) => {
+            codearts::claim(client, account, credential).await
+        }
+        (provider, credential) => Err(anyhow::anyhow!(
+            "账号供应商 {} 与凭证类型 {} 不一致",
+            provider.as_str(),
+            credential.provider().as_str()
+        )),
     }
 }

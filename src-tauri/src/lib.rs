@@ -6,10 +6,13 @@ pub mod store;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let codearts_auth = providers::codearts::auth::AuthManager::new()
+        .expect("初始化 CodeArts 授权管理器失败");
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         // 授权会话在启动时从 auth_pending.json 恢复（F2 跨重启）。
         .manage(providers::workbuddy::auth::AuthManager::load())
+        .manage(codearts_auth)
         .invoke_handler(tauri::generate_handler![
             commands::list_accounts,
             commands::pending_auth,

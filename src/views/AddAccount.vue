@@ -8,7 +8,21 @@ import {
   type StartAuth,
 } from "../api";
 
-const props = defineProps<{ initial?: StartAuth | null; expectedUid?: string | null }>();
+const props = defineProps<{
+  initial?: StartAuth | null;
+  expectedUid?: string | null;
+  provider?: string;
+}>();
+
+const provider = computed(() => props.provider ?? "workbuddy");
+const providerLabel = computed(() =>
+  provider.value === "codearts" ? "CodeArts" : "WorkBuddy",
+);
+const loginHint = computed(() =>
+  provider.value === "codearts"
+    ? "在浏览器里登录华为云账号（手机号 + 验证码或扫码）；完成后这里会自动继续。"
+    : "在浏览器里登录你的 WorkBuddy 账号，完成后这里会自动继续。",
+);
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "done", account: Account, resumed: boolean): void;
@@ -70,7 +84,7 @@ async function begin() {
   phase.value = "starting";
   error.value = "";
   try {
-    const s = await api.beginAddAccount(props.expectedUid ?? null);
+    const s = await api.beginAddAccount(props.expectedUid ?? null, provider.value);
     start.value = s;
     now.value = Date.now();
     phase.value = "waiting";
@@ -97,7 +111,7 @@ async function pollOnce() {
   }
   busy.value = true;
   try {
-    const res: AuthProgress = await api.pollAddAccount();
+    const res: AuthProgress = await api.pollAddAccount(provider.value);
     if (phase.value !== "waiting") return;
     polls.value += 1;
     if (res.status === "pending") {
@@ -138,7 +152,7 @@ function stopPolling() {
 
 async function openBrowser() {
   try {
-    await api.openPendingAuth();
+    await api.openPendingAuth(provider.value);
   } catch (err) {
     note.value = errorMessage(err);
   }
@@ -159,7 +173,7 @@ async function copyUrl() {
 async function restart() {
   stopTimers();
   try {
-    await api.cancelAddAccount();
+    await api.cancelAddAccount(provider.value);
   } catch {
     // 忽略：下面会重新申请。
   }
@@ -180,7 +194,7 @@ async function close() {
   }
   if (phase.value === "waiting" || phase.value === "starting") {
     try {
-      await api.cancelAddAccount();
+      await api.cancelAddAccount(provider.value);
     } catch {
       // 不影响关闭。
     }
@@ -194,8 +208,10 @@ async function close() {
     <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="add-title">
       <header class="head">
         <div>
-          <h2 id="add-title">{{ resumed ? "继续授权" : "添加账号" }}</h2>
-          <p class="sub">通过浏览器登录，凭证只保存在本机</p>
+          <h2 id="add-title">
+            {{ resumed ? "继续授权" : `添加 ${providerLabel} 账号` }}
+          </h2>
+          <p class="sub">通过浏览器登录，凭证只保存在本机（0600 文件）</p>
         </div>
         <button class="icon" title="关闭" @click="close">✕</button>
       </header>
@@ -210,15 +226,17 @@ async function close() {
           <span class="check">✓</span>
           <div>
             <strong>{{ account.nickname || "账号" }} 已添加</strong>
-            <p>{{ account.domain || "未识别域名" }}</p>
+            <p>{{ providerLabel }} · 凭证已保存到本机</p>
           </div>
         </div>
       </template>
 
       <template v-else-if="start">
         <p class="lead">
-          在浏览器里登录你的 WorkBuddy 账号，完成后这里会自动继续。
-          <strong>如果浏览器已登录其他账号，请用无痕窗口打开。</strong>
+          {{ loginHint }}
+          <strong v-if="provider === 'workbuddy'">
+            如果浏览器已登录其他账号，请用无痕窗口打开。
+          </strong>
         </p>
 
         <label class="label" for="auth-url">授权链接</label>
@@ -265,7 +283,9 @@ async function close() {
       </template>
 
       <footer class="foot">
-        <span class="hint">链接 10 分钟内有效；同一账号重复添加不会产生副本。</span>
+        <span class="hint">
+          链接 10 分钟内有效；同一账号重复添加不会产生副本。
+        </span>
         <button class="ghost" @click="close">{{ phase === "done" ? "关闭" : "取消" }}</button>
       </footer>
     </section>

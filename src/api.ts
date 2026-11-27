@@ -85,9 +85,12 @@ export const api = {
     expectedUid: string | null = null,
     provider = "workbuddy",
   ) => invoke<StartAuth>("begin_add_account", { provider, expectedUid }),
-  pollAddAccount: () => invoke<AuthProgress>("poll_add_account"),
-  cancelAddAccount: () => invoke<void>("cancel_add_account"),
-  openPendingAuth: () => invoke<void>("open_pending_auth"),
+  pollAddAccount: (provider = "workbuddy") =>
+    invoke<AuthProgress>("poll_add_account", { provider }),
+  cancelAddAccount: (provider = "workbuddy") =>
+    invoke<void>("cancel_add_account", { provider }),
+  openPendingAuth: (provider = "workbuddy") =>
+    invoke<void>("open_pending_auth", { provider }),
   deleteAccount: (uid: string) => invoke<void>("delete_account", { uid }),
   setAccountEnabled: (uid: string, enabled: boolean) =>
     invoke<void>("set_account_enabled", { uid, enabled }),

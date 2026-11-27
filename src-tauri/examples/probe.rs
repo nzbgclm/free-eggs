@@ -14,11 +14,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 use wb_checkin_lib::model::{Account, Origin, mask};
+use wb_checkin_lib::net;
+use wb_checkin_lib::providers::codearts;
 use wb_checkin_lib::providers::workbuddy as client;
 use wb_checkin_lib::providers::workbuddy::model::{
     AuthPoll, AuthSession, CheckinStatus, ClaimReport, Profile, StatusReport,
 };
-use wb_checkin_lib::providers::{Provider, ProviderCredential};
+use wb_checkin_lib::providers::{self, Provider, ProviderCredential};
 use wb_checkin_lib::store;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -57,6 +59,22 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow!("用法: probe claim <uid> [--legacy]"))?;
             cmd_claim(uid, args.iter().any(|a| a == "--legacy")).await
         }
+        Some("codearts-auth") => {
+            let no_open = args.iter().any(|a| a == "--no-open");
+            cmd_codearts_auth(no_open).await
+        }
+        Some("codearts-status") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe codearts-status <uid>"))?;
+            cmd_codearts_status(uid).await
+        }
+        Some("codearts-claim") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe codearts-claim <uid>"))?;
+            cmd_codearts_claim(uid).await
+        }
         _ => {
             print_usage();
             Ok(())
@@ -73,6 +91,11 @@ fn print_usage() {
     println!("  status <uid> [--legacy]   查询签到状态，打印 data 全字段");
     println!("  claim <uid> [--legacy]    领取今日签到积分，打印 data 全字段");
     println!("  （--legacy 强制使用无 /v2 的旧路径，仅 M0 §10 第 3 项验证用）");
+    println!();
+    println!("CodeArts（华为云）:");
+    println!("  codearts-auth [--no-open]       打开华为云登录页 → 本地回调 → 保存凭证");
+    println!("  codearts-status <uid>           查询「每日签到」活动");
+    println!("  codearts-claim <uid>            领取 + 确认（未签到账号才有效）");
 }
 
 // ---------- auth ----------
@@ -262,6 +285,129 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
     Ok(())
 }
 
+// ---------- CodeArts ----------
+
+async fn cmd_codearts_auth(no_open: bool) -> Result<()> {
+    let manager = codearts::auth::AuthManager::new()?;
+    let start = manager.begin().await.context("启动 CodeArts 登录失败")?;
+
+    println!("[1/3] 华为云登录地址：");
+    println!("    {}", start.auth_url);
+    if no_open {
+        println!("  --no-open：请手动在浏览器打开上面的地址");
+    } else {
+        match std::process::Command::new("open")
+            .arg(&start.auth_url)
+            .status()
+        {
+            Ok(status) if status.success() => println!("  已用默认浏览器打开华为云登录页"),
+            Ok(status) => println!("  自动打开返回 {status}，请手动复制上面的地址"),
+            Err(err) => println!("  自动打开失败（{err}），请手动复制上面的地址"),
+        }
+    }
+
+    println!("[2/3] 等待浏览器登录完成（每 2s 轮询，最多 10 分钟）...");
+    let started = std::time::Instant::now();
+    let mut last = String::new();
+    loop {
+        if started.elapsed() >= POLL_TIMEOUT {
+            bail!("等待登录超时（10 分钟），请重新运行 probe codearts-auth");
+        }
+        match manager.poll().await? {
+            wb_checkin_lib::model::AuthProgress::Pending { .. } => {
+                if last != "pending" {
+                    println!("  · 等待用户在浏览器完成登录 ...");
+                    last = "pending".to_string();
+                }
+            }
+            wb_checkin_lib::model::AuthProgress::Done { account } => {
+                println!("[3/3] 授权成功");
+                println!("uid        : {}", account.uid);
+                println!("nickname   : {}", account.nickname);
+                if let Some(expires_at) = account.token_expires_at {
+                    println!(
+                        "凭证过期   : {}（约 {} 天后需要续期）",
+                        fmt_epoch_ms(expires_at),
+                        days_left(expires_at)
+                    );
+                }
+                println!("凭证文件   : {}", store::credentials_path().display());
+                println!();
+                println!("下一步：");
+                println!("  probe codearts-status {}", account.uid);
+                return Ok(());
+            }
+            wb_checkin_lib::model::AuthProgress::Expired => {
+                bail!("登录会话已过期，请重新运行 probe codearts-auth");
+            }
+            wb_checkin_lib::model::AuthProgress::Failed {
+                http_status,
+                message,
+            } => {
+                bail!("登录失败（HTTP {http_status}）：{message}");
+            }
+            wb_checkin_lib::model::AuthProgress::Idle => {
+                bail!("登录状态丢失，请重新运行 probe codearts-auth");
+            }
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+async fn cmd_codearts_status(uid: &str) -> Result<()> {
+    let account = store::find_account(Provider::CodeArts, uid)?.ok_or_else(|| {
+        anyhow!("本地没有 codearts uid={uid} 的账号；请先运行 `probe codearts-auth`")
+    })?;
+    let http = net::http_client()?;
+    let credential = load_codearts_credential(uid)?;
+    let credential = codearts::auth::ensure_valid(&http, uid, &credential).await?;
+
+    let report = providers::status(&http, &account, &ProviderCredential::CodeArts(credential))
+        .await
+        .context("调用 CodeArts 状态接口失败")?;
+
+    println!(
+        "=== codearts status ===\nHTTP {}  endpoint={}  domain={}  ok={}",
+        report.http_status, report.endpoint, report.domain, report.ok
+    );
+    print_attempts(&report);
+    println!("--- data 全字段（已打码）---");
+    println!("{}", pretty(&client::redact(&report.data)));
+    println!("--- 解析摘要 ---");
+    print_status_summary(&report);
+    Ok(())
+}
+
+async fn cmd_codearts_claim(uid: &str) -> Result<()> {
+    let account = store::find_account(Provider::CodeArts, uid)?.ok_or_else(|| {
+        anyhow!("本地没有 codearts uid={uid} 的账号；请先运行 `probe codearts-auth`")
+    })?;
+    let http = net::http_client()?;
+    let credential = load_codearts_credential(uid)?;
+    let credential = codearts::auth::ensure_valid(&http, uid, &credential).await?;
+
+    let report = providers::claim(&http, &account, &ProviderCredential::CodeArts(credential))
+        .await
+        .context("调用 CodeArts 领取接口失败")?;
+
+    println!(
+        "=== codearts claim ===\nHTTP {}  endpoint={}  domain={}  ok={}",
+        report.http_status, report.endpoint, report.domain, report.ok
+    );
+    print_attempts_claim(&report);
+    print_claim_summary(&report);
+    println!("--- data 全字段（已打码）---");
+    println!("{}", pretty(&client::redact(&report.data)));
+    Ok(())
+}
+
+fn load_codearts_credential(uid: &str) -> Result<codearts::model::Credential> {
+    match store::load_credential(Provider::CodeArts, uid).context("读取本机凭证失败")? {
+        ProviderCredential::CodeArts(credential) => Ok(credential),
+        ProviderCredential::WorkBuddy(_) => bail!("本地凭证类型不是 CodeArts"),
+    }
+}
+
 // ---------- status ----------
 
 async fn cmd_status(uid: &str, legacy: bool) -> Result<()> {
@@ -376,6 +522,7 @@ fn load_account(uid: &str) -> Result<Account> {
 fn load_credential(uid: &str) -> Result<wb_checkin_lib::providers::workbuddy::model::Credential> {
     match store::load_credential(Provider::WorkBuddy, uid).context("读取本机凭证失败")? {
         ProviderCredential::WorkBuddy(credential) => Ok(credential),
+        ProviderCredential::CodeArts(_) => bail!("本地凭证类型不是 WorkBuddy"),
     }
 }
 
