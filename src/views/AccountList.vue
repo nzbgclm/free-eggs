@@ -36,14 +36,23 @@ function providerName(provider: string) {
   return PROVIDER_NAMES[provider] ?? provider;
 }
 
-const allCheckedIn = computed(() => {
+const progress = computed(() => {
   const enabled = props.accounts.filter((account) => account.enabled);
-  if (enabled.length === 0) return false;
-  return enabled.every((account) => {
+  const done = enabled.filter((account) => {
     const status = props.statuses[account.uid];
     return status?.state === "ready" && status.view.checkedIn;
-  });
+  }).length;
+  return {
+    done,
+    total: enabled.length,
+    pct: enabled.length ? done / enabled.length : 0,
+  };
 });
+
+const allCheckedIn = computed(
+  () => progress.value.total > 0 && progress.value.done === progress.value.total,
+);
+const RING_LENGTH = 138;
 
 const groups = computed(() => {
   const buckets = new Map<string, AccountView[]>();
@@ -227,11 +236,29 @@ function detailTitle(account: AccountView) {
 <template>
   <section class="panel">
     <header class="bar">
-      <div>
-        <h1>账号</h1>
-        <p>{{ props.accounts.length }} 个账号 · 凭证只保存在本机</p>
+      <div
+        v-if="progress.total > 0"
+        class="progress"
+        :class="{ complete: allCheckedIn }"
+        :title="`今日已签到 ${progress.done}/${progress.total}`"
+      >
+        <svg viewBox="0 0 56 56" width="56" height="56" aria-hidden="true">
+          <circle class="ring-track" cx="28" cy="28" r="22" />
+          <circle
+            class="ring-fill"
+            cx="28"
+            cy="28"
+            r="22"
+            :stroke-dasharray="RING_LENGTH"
+            :stroke-dashoffset="RING_LENGTH * (1 - progress.pct)"
+          />
+        </svg>
+        <span class="progress-text">{{ progress.done }}/{{ progress.total }}</span>
       </div>
       <div class="add-row">
+        <span v-if="allCheckedIn && !props.claimingAll" class="all-done">
+          🎉 已全部领取成功
+        </span>
         <button
           class="icon-btn"
           :class="{ spinning: props.refreshing }"
@@ -256,11 +283,12 @@ function detailTitle(account: AccountView) {
           </svg>
         </button>
         <button
+          v-if="!allCheckedIn"
           class="primary alt"
-          :disabled="props.claimingAll || allCheckedIn"
+          :disabled="props.claimingAll"
           @click="emit('claim-all')"
         >
-          {{ props.claimingAll ? "签到中…" : allCheckedIn ? "全部已签到" : "一键签到" }}
+          {{ props.claimingAll ? "签到中…" : "一键签到" }}
         </button>
         <button class="primary" @click="emit('add')">
           <span class="plus">+</span> 添加账号
@@ -383,22 +411,58 @@ function detailTitle(account: AccountView) {
 
 .bar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   margin-bottom: 18px;
 }
 
-h1 {
-  margin: 0;
-  font-size: 24px;
-  letter-spacing: -0.02em;
+.progress {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  display: grid;
+  place-items: center;
 }
 
-.bar p {
-  margin: 5px 0 0;
-  color: var(--muted);
+.progress svg {
+  position: absolute;
+  inset: 0;
+  transform: rotate(-90deg);
+}
+
+.ring-track {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 5;
+}
+
+.ring-fill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 260ms ease;
+}
+
+.progress.complete .ring-fill {
+  stroke: #2f9e5f;
+}
+
+.progress-text {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+  user-select: none;
+}
+
+.all-done {
+  align-self: center;
   font-size: 12.5px;
+  font-weight: 600;
+  color: #2f9e5f;
+  white-space: nowrap;
 }
 
 .primary {
@@ -462,6 +526,8 @@ h1 {
 
 .add-row {
   display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -838,13 +904,13 @@ h1 {
 
 @media (max-width: 720px) {
   .bar {
-    flex-direction: column;
-    align-items: stretch;
+    align-items: center;
     gap: 10px;
   }
 
   .add-row {
-    justify-content: flex-start;
+    flex: 1;
+    justify-content: flex-end;
   }
 
   .row {
