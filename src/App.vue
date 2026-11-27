@@ -37,7 +37,8 @@ const FOCUS_REFRESH_MS = 5 * 60 * 1000;
 let lastRefreshAt = Date.now();
 
 onMounted(async () => {
-  void ensureNotificationPermission();
+  // iOS 只在用户打开签到提醒时才申请通知权限，避免首次启动就弹系统框。
+  if (!isIOS) void ensureNotificationPermission();
   window.addEventListener("focus", onWindowFocus);
   unlistenSignAll = await listen<{ total: number; success: number; already: number }>(
     "sign-all-done",

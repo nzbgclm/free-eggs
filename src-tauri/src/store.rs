@@ -425,6 +425,10 @@ pub fn set_account_note(provider: Provider, uid: &str, note: Option<String>) -> 
 /// M0 阶段账号存在项目内 `.local/probe-accounts.json`。首次启动时一次性
 /// 迁移到正式位置；把本机凭证文件里的过期时间也补上（读不到就留空）。
 fn migrate_probe_accounts() -> Result<()> {
+    // 只迁移开发机上的 M0 探测账号；iOS 上不存在这个路径。
+    if cfg!(not(desktop)) {
+        return Ok(());
+    }
     let target = accounts_path();
     if target.exists() {
         return Ok(());
