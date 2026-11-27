@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import {
@@ -28,6 +28,21 @@ const expectedUid = ref<string | null>(null);
 const addProvider = ref("workbuddy");
 const statuses = reactive<Record<string, CheckinState>>({});
 const claiming = reactive(new Set<string>());
+
+/// 头部圆环：今天已签到的启用账号 / 全部启用账号。
+const progress = computed(() => {
+  const enabled = accounts.value.filter((account) => account.enabled);
+  const done = enabled.filter((account) => {
+    const state = statuses[account.uid];
+    return state?.state === "ready" && state.view.checkedIn;
+  }).length;
+  return {
+    done,
+    total: enabled.length,
+    pct: enabled.length ? done / enabled.length : 0,
+  };
+});
+const RING_LENGTH = 100;
 const refreshing = ref(false);
 const claimingAll = ref(false);
 let toastTimer: number | undefined;
@@ -298,6 +313,25 @@ async function saveNote(uid: string, note: string | null) {
         </div>
       </div>
       <div class="top-actions">
+        <div
+          v-if="progress.total > 0"
+          class="progress"
+          :class="{ complete: progress.done === progress.total }"
+          :title="`今日已签到 ${progress.done}/${progress.total}`"
+        >
+          <svg viewBox="0 0 44 44" width="44" height="44" aria-hidden="true">
+            <circle class="ring-track" cx="22" cy="22" r="16" />
+            <circle
+              class="ring-fill"
+              cx="22"
+              cy="22"
+              r="16"
+              :stroke-dasharray="RING_LENGTH"
+              :stroke-dashoffset="RING_LENGTH * (1 - progress.pct)"
+            />
+          </svg>
+          <span class="progress-text">{{ progress.done }}/{{ progress.total }}</span>
+        </div>
         <button class="gear" title="设置" aria-label="设置" @click="openSettings">
           <svg
             viewBox="0 0 24 24"
@@ -468,7 +502,47 @@ input {
 .top-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+}
+
+.progress {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.progress svg {
+  position: absolute;
+  inset: 0;
+  transform: rotate(-90deg);
+}
+
+.ring-track {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 4;
+}
+
+.ring-fill {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 4;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 260ms ease;
+}
+
+.progress.complete .ring-fill {
+  stroke: #2f9e5f;
+}
+
+.progress-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  user-select: none;
 }
 
 .gear {
