@@ -16,6 +16,7 @@ use crate::providers::{
     workbuddy::auth::{self, AuthManager},
 };
 use crate::schedule;
+use crate::signer::{self, SignResult};
 use crate::store;
 
 /// 统一错误结构，前端按 `kind` 分类展示。
@@ -316,6 +317,14 @@ pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
         message,
         http_status: report.http_status,
     })
+}
+
+// ---------- 批量签到 ----------
+
+/// 一键签到：对所有启用账号跑一轮，行为与 headless 完全一致。
+#[tauri::command]
+pub async fn claim_all() -> Result<Vec<SignResult>, CommandError> {
+    signer::run(3).await.map_err(CommandError::from)
 }
 
 // ---------- 调度与日志（M2） ----------

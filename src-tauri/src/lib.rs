@@ -34,6 +34,7 @@ pub fn run() {
             commands::set_account_note,
             commands::checkin_status,
             commands::claim_checkin,
+            commands::claim_all,
             commands::schedule_status,
             commands::install_schedule,
             commands::uninstall_schedule,

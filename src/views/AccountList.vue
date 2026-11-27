@@ -14,11 +14,13 @@ const props = defineProps<{
   statuses: Record<string, CheckinState>;
   claiming: Set<string>;
   refreshing?: boolean;
+  claimingAll?: boolean;
   schedule?: ScheduleStatus | null;
 }>();
 const emit = defineEmits<{
   (e: "add"): void;
   (e: "refresh"): void;
+  (e: "claim-all"): void;
   (e: "toggle-schedule"): void;
   (e: "reauth", uid: string): void;
   (e: "toggle", account: AccountView): void;
@@ -266,6 +268,13 @@ function detailTitle(account: AccountView) {
             <polyline points="23 4 23 10 17 10" />
             <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
           </svg>
+        </button>
+        <button
+          class="primary alt"
+          :disabled="props.claimingAll"
+          @click="emit('claim-all')"
+        >
+          {{ props.claimingAll ? "签到中…" : "一键签到" }}
         </button>
         <button class="primary" @click="emit('add')">
           <span class="plus">+</span> 添加账号

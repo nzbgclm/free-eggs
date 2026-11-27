@@ -23,6 +23,7 @@ const addProvider = ref("workbuddy");
 const statuses = reactive<Record<string, CheckinState>>({});
 const claiming = reactive(new Set<string>());
 const refreshing = ref(false);
+const claimingAll = ref(false);
 const schedule = ref<import("./api").ScheduleStatus | null>(null);
 let toastTimer: number | undefined;
 /// 窗口重新获得焦点时，距上次刷新不足这个间隔就跳过，避免频繁切窗口反复打接口。
@@ -113,6 +114,35 @@ async function toggleSchedule() {
     flash(schedule.value.installed ? "已开启每日自动签到" : "已关闭每日自动签到");
   } catch (err) {
     error.value = errorMessage(err);
+  }
+}
+
+/// 一键签到：后端串行/并发闸门都在 signer 里，前端只负责禁用与汇总。
+async function claimAll() {
+  if (claimingAll.value) return;
+  claimingAll.value = true;
+  try {
+    const results = await api.claimAll();
+    if (results.length === 0) {
+      flash("没有可签到的账号");
+      return;
+    }
+    const count = (outcome: string) =>
+      results.filter((entry) => entry.outcome === outcome).length;
+    const success = count("success");
+    const already = count("already");
+    const inactive = count("inactive");
+    const failed = results.length - success - already - inactive;
+    const parts = [`成功 ${success}`, `已签 ${already}`];
+    if (inactive > 0) parts.push(`未开放 ${inactive}`);
+    if (failed > 0) parts.push(`需处理 ${failed}`);
+    flash(`一键签到完成：${parts.join("，")}`);
+    for (const key of Object.keys(statuses)) delete statuses[key];
+    await primeStatuses();
+  } catch (err) {
+    error.value = errorMessage(err);
+  } finally {
+    claimingAll.value = false;
   }
 }
 
@@ -265,7 +295,9 @@ async function saveNote(uid: string, note: string | null) {
         @add="openAdd()"
         @refresh="manualRefresh"
         :refreshing="refreshing"
+        :claiming-all="claimingAll"
         :schedule="schedule"
+        @claim-all="claimAll"
         @toggle-schedule="toggleSchedule"
         @reauth="reauth"
         @toggle="toggle"

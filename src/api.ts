@@ -122,6 +122,7 @@ export const api = {
     invoke<void>("set_account_note", { uid, note }),
   checkinStatus: (uid: string) => invoke<CheckinView>("checkin_status", { uid }),
   claimCheckin: (uid: string) => invoke<ClaimResult>("claim_checkin", { uid }),
+  claimAll: () => invoke<SignLogEntry[]>("claim_all"),
   scheduleStatus: () => invoke<ScheduleStatus>("schedule_status"),
   installSchedule: () => invoke<ScheduleStatus>("install_schedule"),
   uninstallSchedule: () => invoke<ScheduleStatus>("uninstall_schedule"),
