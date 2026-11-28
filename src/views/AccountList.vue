@@ -23,6 +23,7 @@ const emit = defineEmits<{
   (e: "refresh"): void;
   (e: "claim-all"): void;
   (e: "reauth", uid: string): void;
+  (e: "travel", account: AccountView): void;
   (e: "toggle", account: AccountView): void;
   (e: "remove", account: AccountView): void;
   (e: "note", uid: string, note: string | null): void;
@@ -463,6 +464,13 @@ function detailTitle(account: AccountView) {
             @click="emit('claim', account)"
           >
             {{ claimLabel(account.uid) }}
+          </button>
+          <button
+            v-if="account.provider === 'workbuddy'"
+            title="让学院喵出门旅行，回来领取积分"
+            @click="emit('travel', account)"
+          >
+            宠物旅行
           </button>
           <button
             title="重新登录该账号，刷新授权凭证；账号设置与备注保留"

@@ -7,12 +7,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use reqwest::{Client, RequestBuilder, StatusCode};
+use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 
 use super::model::{
     AccountMeta, Attempt, AuthGrant, AuthPoll, AuthSession, CheckinStatus, ClaimReport, Credential,
-    Credits, Profile, StatusReport,
+    Credits, Profile, StatusReport, TravelBuddy, TravelClaim, TravelConfig, TravelRecords,
+    TravelStatus,
 };
 
 // ---------- 端点（仅此文件） ----------
@@ -819,4 +820,138 @@ fn b64url_decode(input: &str) -> Option<Vec<u8>> {
         }
     }
     Some(buf)
+}
+
+// ---------- 宠物派出旅行（growth buddy travel） ----------
+
+const BUDDY_INFO_PATH: &str = "/v2/activity/growth/buddy/info";
+const TRAVEL_CONFIG_PATH: &str = "/v2/activity/growth/buddy/travel/config";
+const TRAVEL_STATUS_PATH: &str = "/v2/activity/growth/buddy/travel/status";
+const TRAVEL_DEPART_PATH: &str = "/v2/activity/growth/buddy/travel/depart";
+const TRAVEL_CLAIM_PATH: &str = "/v2/activity/growth/buddy/travel/claim";
+const TRAVEL_RECORDS_PATH: &str = "/v2/activity/growth/buddy/travel/records";
+
+pub async fn travel_buddy(
+    client: &Client,
+    meta: &AccountMeta,
+    cred: &Credential,
+) -> Result<Option<TravelBuddy>> {
+    let body = travel_request(client, meta, cred, Method::GET, BUDDY_INFO_PATH, None).await?;
+    let buddy = data_of(&body).get("buddy").cloned();
+    match buddy {
+        Some(value) if !value.is_null() => Ok(serde_json::from_value(value).ok()),
+        _ => Ok(None),
+    }
+}
+
+pub async fn travel_config(
+    client: &Client,
+    meta: &AccountMeta,
+    cred: &Credential,
+) -> Result<TravelConfig> {
+    let body = travel_request(client, meta, cred, Method::GET, TRAVEL_CONFIG_PATH, None).await?;
+    serde_json::from_value(data_of(&body).clone()).context("解析旅行目的地配置失败")
+}
+
+pub async fn travel_status(
+    client: &Client,
+    meta: &AccountMeta,
+    cred: &Credential,
+) -> Result<TravelStatus> {
+    let body = travel_request(client, meta, cred, Method::GET, TRAVEL_STATUS_PATH, None).await?;
+    serde_json::from_value(data_of(&body).clone()).context("解析宠物旅行状态失败")
+}
+
+pub async fn travel_depart(
+    client: &Client,
+    meta: &AccountMeta,
+    cred: &Credential,
+    location_id: i64,
+) -> Result<TravelStatus> {
+    travel_request(
+        client,
+        meta,
+        cred,
+        Method::POST,
+        TRAVEL_DEPART_PATH,
+        Some(json!({ "location_id": location_id })),
+    )
+    .await?;
+    travel_status(client, meta, cred).await
+}
+
+pub async fn travel_claim(
+    client: &Client,
+    meta: &AccountMeta,
+    cred: &Credential,
+) -> Result<TravelClaim> {
+    let body = travel_request(
+        client,
+        meta,
+        cred,
+        Method::POST,
+        TRAVEL_CLAIM_PATH,
+        Some(json!({})),
+    )
+    .await?;
+    let data = data_of(&body);
+    Ok(TravelClaim {
+        credit: number(data, "reward_credit").unwrap_or(0.0),
+        message: msg_of(&body).unwrap_or_else(|| "领取成功".to_string()),
+        data: data.clone(),
+    })
+}
+
+pub async fn travel_records(
+    client: &Client,
+    meta: &AccountMeta,
+    cred: &Credential,
+    page: i64,
+    page_size: i64,
+) -> Result<TravelRecords> {
+    let path = format!("{TRAVEL_RECORDS_PATH}?page={page}&page_size={page_size}");
+    let body = travel_request(client, meta, cred, Method::GET, &path, None).await?;
+    serde_json::from_value(data_of(&body).clone()).context("解析旅行记录失败")
+}
+
+async fn travel_request(
+    client: &Client,
+    meta: &AccountMeta,
+    cred: &Credential,
+    method: Method,
+    path: &str,
+    payload: Option<Value>,
+) -> Result<Value> {
+    let domains = domains_for(meta);
+    let mut last_error = None;
+    for domain in &domains {
+        let url = format!("https://{domain}{path}");
+        let request = if method == Method::GET {
+            client.get(&url)
+        } else {
+            client.post(&url)
+        };
+        let mut rb = business_headers(request, &meta.uid, domain).bearer_auth(&cred.access_token);
+        if let Some(payload) = &payload {
+            rb = rb.json(payload);
+        }
+        let resp = rb
+            .send()
+            .await
+            .with_context(|| format!("{method:?} {url} 失败"))?;
+        let http = resp.status().as_u16();
+        let body = read_json(resp).await?;
+        if http == 200 && business_ok(&body) {
+            return Ok(body);
+        }
+        if http == 401 {
+            bail!("授权已失效（HTTP 401）");
+        }
+        last_error = Some(anyhow!(
+            "HTTP {http} code={:?} {}",
+            code_of(&body),
+            msg_of(&body).unwrap_or_else(|| redact(&body).to_string())
+        ));
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("未能请求宠物旅行接口")))
 }

@@ -15,6 +15,7 @@ use crate::providers::{
     self, Provider, ProviderCredential,
     codearts::auth::AuthManager as CodeArtsAuth,
     workbuddy::auth::{self, AuthManager},
+    workbuddy::model::{Credential, TravelClaim, TravelOverview, TravelStatus},
 };
 use crate::schedule;
 use crate::signer::{self, SignResult};
@@ -392,6 +393,202 @@ pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
         message,
         http_status: report.http_status,
     })
+}
+
+// ---------- WorkBuddy 宠物旅行 ----------
+
+fn travel_error(err: anyhow::Error) -> CommandError {
+    let message = format!("{err:#}");
+    let kind = if message.contains("401") || message.contains("授权已失效") {
+        "auth_expired"
+    } else {
+        "biz"
+    };
+    CommandError::new(kind, message)
+}
+
+fn workbuddy_credential(
+    account: &Account,
+    credential: ProviderCredential,
+) -> Result<Credential, CommandError> {
+    match (account.provider, credential) {
+        (Provider::WorkBuddy, ProviderCredential::WorkBuddy(cred)) => Ok(cred),
+        _ => Err(CommandError::new(
+            "unsupported",
+            "宠物旅行目前只支持 WorkBuddy 账号",
+        )),
+    }
+}
+
+#[tauri::command]
+pub async fn workbuddy_travel_overview(uid: String) -> Result<TravelOverview, CommandError> {
+    let (account, credential) = load_checked_account(&uid).await?;
+    let cred = workbuddy_credential(&account, credential)?;
+    let meta = account.to_meta();
+    let http = net::http_client()?;
+    let (status, config) = tokio::join!(
+        providers::workbuddy::protocol::travel_status(&http, &meta, &cred),
+        providers::workbuddy::protocol::travel_config(&http, &meta, &cred)
+    );
+    let status = status.map_err(travel_error)?;
+    let config = config.map_err(travel_error)?;
+    let buddy = providers::workbuddy::protocol::travel_buddy(&http, &meta, &cred)
+        .await
+        .ok()
+        .flatten();
+    let records = providers::workbuddy::protocol::travel_records(&http, &meta, &cred, 1, 20)
+        .await
+        .map(|page| page.records)
+        .unwrap_or_default();
+    Ok(TravelOverview {
+        buddy,
+        status,
+        config,
+        records,
+    })
+}
+
+#[tauri::command]
+pub async fn workbuddy_travel_depart(
+    uid: String,
+    location_id: i64,
+) -> Result<TravelStatus, CommandError> {
+    let (account, credential) = load_checked_account(&uid).await?;
+    let cred = workbuddy_credential(&account, credential)?;
+    let meta = account.to_meta();
+    let http = net::http_client()?;
+    providers::workbuddy::protocol::travel_depart(&http, &meta, &cred, location_id)
+        .await
+        .map_err(travel_error)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TravelDepartResult {
+    pub uid: String,
+    pub nickname: String,
+    pub outcome: String,
+    pub location: String,
+    pub arrive_at: i64,
+    pub reward_credit: f64,
+    pub message: String,
+}
+
+/// 一键把今天还没出发的 WorkBuddy 宠物都派出去；逐个账号容错。
+#[tauri::command]
+pub async fn workbuddy_travel_depart_all() -> Result<Vec<TravelDepartResult>, CommandError> {
+    let accounts = store::load_accounts()?;
+    let http = net::http_client()?;
+    let now = auth::now_ms();
+    let mut results = Vec::new();
+    let mut index = 0usize;
+
+    for account in accounts
+        .into_iter()
+        .filter(|account| account.provider == Provider::WorkBuddy && account.enabled)
+    {
+        let uid = account.uid.clone();
+        let nickname = account.nickname.clone();
+        let mut result = TravelDepartResult {
+            uid: uid.clone(),
+            nickname,
+            outcome: "skipped".into(),
+            location: String::new(),
+            arrive_at: 0,
+            reward_credit: 0.0,
+            message: String::new(),
+        };
+
+        let credential = match store::load_credential(Provider::WorkBuddy, &uid) {
+            Ok(ProviderCredential::WorkBuddy(credential)) => credential,
+            _ => {
+                result.message = "本地没有凭证，请重新授权".into();
+                results.push(result);
+                continue;
+            }
+        };
+        if credential.token_expires_at <= now {
+            result.message = "授权已过期，请重新授权".into();
+            results.push(result);
+            continue;
+        }
+
+        let meta = account.to_meta();
+        let status =
+            match providers::workbuddy::protocol::travel_status(&http, &meta, &credential).await {
+                Ok(status) => status,
+                Err(err) => {
+                    result.message = format!("{err:#}");
+                    results.push(result);
+                    continue;
+                }
+            };
+        if status.state != "idle" {
+            result.message = if status.state == "arrived" {
+                "旅行已归来，先领取奖励".into()
+            } else {
+                "正在旅行中".into()
+            };
+            results.push(result);
+            continue;
+        }
+        if status.daily_limit_reached {
+            result.message = "今天已经旅行过了".into();
+            results.push(result);
+            continue;
+        }
+
+        let config =
+            match providers::workbuddy::protocol::travel_config(&http, &meta, &credential).await {
+                Ok(config) if !config.locations.is_empty() => config,
+                Ok(_) => {
+                    result.message = "没有可去的目的地".into();
+                    results.push(result);
+                    continue;
+                }
+                Err(err) => {
+                    result.message = format!("{err:#}");
+                    results.push(result);
+                    continue;
+                }
+            };
+
+        // 轮流选目的地，避免所有账号都去同一个地方。
+        let place = &config.locations[index % config.locations.len()];
+        index += 1;
+        match providers::workbuddy::protocol::travel_depart(&http, &meta, &credential, place.id)
+            .await
+        {
+            Ok(status) => {
+                result.outcome = "departed".into();
+                result.location = status
+                    .location
+                    .as_ref()
+                    .map(|location| location.name.clone())
+                    .unwrap_or_else(|| place.name.clone());
+                result.arrive_at = status.arrive_at;
+                result.reward_credit = status.reward_credit;
+            }
+            Err(err) => {
+                result.outcome = "failed".into();
+                result.message = format!("{err:#}");
+            }
+        }
+        results.push(result);
+    }
+
+    Ok(results)
+}
+
+#[tauri::command]
+pub async fn workbuddy_travel_claim(uid: String) -> Result<TravelClaim, CommandError> {
+    let (account, credential) = load_checked_account(&uid).await?;
+    let cred = workbuddy_credential(&account, credential)?;
+    let meta = account.to_meta();
+    let http = net::http_client()?;
+    providers::workbuddy::protocol::travel_claim(&http, &meta, &cred)
+        .await
+        .map_err(travel_error)
 }
 
 // ---------- 豆包 Cookie 授权 ----------

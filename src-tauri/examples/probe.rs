@@ -59,6 +59,30 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow!("用法: probe credits <uid>"))?;
             cmd_credits(uid).await
         }
+        Some("travel") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe travel <uid>"))?;
+            cmd_travel(uid).await
+        }
+        Some("travel-depart") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe travel-depart <uid> <location_id>"))?;
+            let location_id: i64 = args
+                .get(2)
+                .ok_or_else(|| anyhow!("用法: probe travel-depart <uid> <location_id>"))?
+                .parse()
+                .context("location_id 必须是整数")?;
+            cmd_travel_depart(uid, location_id).await
+        }
+        Some("travel-depart-all") => cmd_travel_depart_all().await,
+        Some("travel-claim") => {
+            let uid = args
+                .get(1)
+                .ok_or_else(|| anyhow!("用法: probe travel-claim <uid>"))?;
+            cmd_travel_claim(uid).await
+        }
         Some("claim") => {
             let uid = args
                 .get(1)
@@ -131,6 +155,10 @@ fn print_usage() {
     println!("                     --state 用于复用上一次未完成的授权（不重新申请）");
     println!("                     --raw 额外打印 profile 原始响应（默认只打印摘要，避免 PII）");
     println!("  status <uid> [--legacy]   查询签到状态，打印 data 全字段");
+    println!("  travel <uid>              查询宠物旅行状态/目的地/记录");
+    println!("  travel-depart <uid> <id>  派出宠物到指定目的地");
+    println!("  travel-claim <uid>        领取已归来的旅行奖励");
+    println!("  travel-depart-all         一键派出所有可出发的 WorkBuddy 宠物");
     println!("  claim <uid> [--legacy]    领取今日签到积分，打印 data 全字段");
     println!("  credits <uid>             查询 WorkBuddy 剩余积分");
     println!("  （--legacy 强制使用无 /v2 的旧路径，仅 M0 §10 第 3 项验证用）");
@@ -727,6 +755,135 @@ fn print_attempts_claim(report: &ClaimReport) {
             a.endpoint, a.domain, a.http_status, a.code, a.message
         );
     }
+}
+
+async fn cmd_travel(uid: &str) -> Result<()> {
+    let account = load_account(uid)?;
+    let meta = account.to_meta();
+    let credential = load_credential(uid)?;
+    let http = client::http_client()?;
+
+    let status = client::travel_status(&http, &meta, &credential)
+        .await
+        .context("查询宠物旅行状态失败")?;
+    println!(
+        "state={} daily_limit_reached={} location={} depart_at={} arrive_at={} server_now={} duration_hours={} reward_credit={}",
+        status.state,
+        status.daily_limit_reached,
+        status
+            .location
+            .as_ref()
+            .map(|l| l.name.as_str())
+            .unwrap_or("-"),
+        status.depart_at,
+        status.arrive_at,
+        status.server_now,
+        status.duration_hours,
+        status.reward_credit
+    );
+
+    let buddy = client::travel_buddy(&http, &meta, &credential).await?;
+    if let Some(buddy) = buddy {
+        println!(
+            "buddy={} rarity={} soul={}",
+            buddy.name, buddy.rarity, buddy.soul_desc
+        );
+    }
+
+    let config = client::travel_config(&http, &meta, &credential)
+        .await
+        .context("查询旅行目的地失败")?;
+    println!("--- 目的地 ---");
+    for place in &config.locations {
+        println!(
+            "id={} {} ({}) {}h~{}h +{}~{}",
+            place.id,
+            place.name,
+            place.code,
+            place.duration_hours_min,
+            place.duration_hours_max,
+            place.reward_credit_min,
+            place.reward_credit_max
+        );
+    }
+
+    let records = client::travel_records(&http, &meta, &credential, 1, 10).await?;
+    println!("--- 记录（{} 条）---", records.records.len());
+    for record in &records.records {
+        println!(
+            "id={} location={} depart_at={} arrive_at={} credit={}",
+            record.id,
+            record
+                .location
+                .as_ref()
+                .map(|l| l.name.as_str())
+                .unwrap_or("-"),
+            record.depart_at,
+            record.arrive_at,
+            record.reward_credit
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_travel_depart_all() -> Result<()> {
+    let results = free_eggs_lib::commands::workbuddy_travel_depart_all()
+        .await
+        .map_err(|err| anyhow!("{}", err.message))?;
+    if results.is_empty() {
+        println!("没有可出发的 WorkBuddy 账号");
+        return Ok(());
+    }
+    for result in results {
+        println!(
+            "{} ({}) {} {}{}",
+            result.nickname,
+            result.uid,
+            result.outcome,
+            if result.location.is_empty() {
+                String::new()
+            } else {
+                format!("→ {} ", result.location)
+            },
+            result.message
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_travel_depart(uid: &str, location_id: i64) -> Result<()> {
+    let account = load_account(uid)?;
+    let meta = account.to_meta();
+    let credential = load_credential(uid)?;
+    let http = client::http_client()?;
+    let status = client::travel_depart(&http, &meta, &credential, location_id)
+        .await
+        .context("派出宠物失败")?;
+    println!(
+        "已派出：state={} location={} arrive_at={} server_now={}",
+        status.state,
+        status
+            .location
+            .as_ref()
+            .map(|l| l.name.as_str())
+            .unwrap_or("-"),
+        status.arrive_at,
+        status.server_now
+    );
+    Ok(())
+}
+
+async fn cmd_travel_claim(uid: &str) -> Result<()> {
+    let account = load_account(uid)?;
+    let meta = account.to_meta();
+    let credential = load_credential(uid)?;
+    let http = client::http_client()?;
+    let claim = client::travel_claim(&http, &meta, &credential)
+        .await
+        .context("领取旅行奖励失败")?;
+    println!("credit={} message={}", claim.credit, claim.message);
+    println!("{}", pretty(&client::redact(&claim.data)));
+    Ok(())
 }
 
 fn load_account(uid: &str) -> Result<Account> {

@@ -71,6 +71,92 @@ export interface ClaimResult {
   httpStatus: number;
 }
 
+
+export interface TravelPhoto {
+  url: string;
+  title: string;
+}
+
+export interface TravelPlace {
+  id: number;
+  code: string;
+  name: string;
+  description: string;
+  cover_url: string;
+  duration_hours_min: number;
+  duration_hours_max: number;
+  reward_credit_min: number;
+  reward_credit_max: number;
+  preview_photos: TravelPhoto[];
+  traveling_photos: TravelPhoto[];
+}
+
+export interface TravelBuddy {
+  instance_id: number;
+  name: string;
+  personality: string;
+  rarity: string;
+  soul_desc: string;
+  base_static_url: string;
+  base_animated_url: string;
+  full_animated_url: string;
+  thumbnail_url: string;
+}
+
+export interface TravelStatus {
+  state: string;
+  buddy_id: number;
+  record_id: number;
+  location: TravelPlace | null;
+  depart_at: number;
+  arrive_at: number;
+  server_now: number;
+  letter: unknown;
+  use_deeplink: string;
+  daily_limit_reached: boolean;
+  duration_hours: number;
+  reward_credit: number;
+}
+
+export interface TravelConfig {
+  locations: TravelPlace[];
+  intro_slogans: string[];
+  server_now: number;
+}
+
+export interface TravelRecord {
+  id: number;
+  location: TravelPlace | null;
+  depart_at: number;
+  arrive_at: number;
+  reward_credit: number;
+  use_deeplink: string;
+  letter: unknown;
+}
+
+export interface TravelOverview {
+  buddy: TravelBuddy | null;
+  status: TravelStatus;
+  config: TravelConfig;
+  records: TravelRecord[];
+}
+
+export interface TravelDepartResult {
+  uid: string;
+  nickname: string;
+  outcome: "departed" | "skipped" | "failed";
+  location: string;
+  arriveAt: number;
+  rewardCredit: number;
+  message: string;
+}
+
+export interface TravelClaim {
+  credit: number;
+  message: string;
+  data: unknown;
+}
+
 export interface ScheduleStatus {
   installed: boolean;
   plistPath: string;
@@ -129,6 +215,14 @@ export const api = {
     invoke<void>("set_account_note", { uid, note }),
   checkinStatus: (uid: string) => invoke<CheckinView>("checkin_status", { uid }),
   claimCheckin: (uid: string) => invoke<ClaimResult>("claim_checkin", { uid }),
+  workbuddyTravelOverview: (uid: string) =>
+    invoke<TravelOverview>("workbuddy_travel_overview", { uid }),
+  workbuddyTravelDepart: (uid: string, locationId: number) =>
+    invoke<TravelStatus>("workbuddy_travel_depart", { uid, locationId }),
+  workbuddyTravelClaim: (uid: string) =>
+    invoke<TravelClaim>("workbuddy_travel_claim", { uid }),
+  workbuddyTravelDepartAll: () =>
+    invoke<TravelDepartResult[]>("workbuddy_travel_depart_all"),
   claimAll: () => invoke<SignLogEntry[]>("claim_all"),
   scheduleStatus: () => invoke<ScheduleStatus>("schedule_status"),
   installSchedule: () => invoke<ScheduleStatus>("install_schedule"),

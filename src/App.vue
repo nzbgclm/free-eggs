@@ -10,17 +10,20 @@ import {
   type AccountView,
   type CheckinState,
   type StartAuth,
+  type TravelDepartResult,
 } from "./api";
 import AccountList from "./views/AccountList.vue";
 import AddAccount from "./views/AddAccount.vue";
 import SettingsPage from "./views/SettingsPage.vue";
 import StatsPage from "./views/StatsPage.vue";
+import TravelModal from "./views/TravelModal.vue";
 
 const accounts = ref<AccountView[]>([]);
 const loading = ref(true);
 const error = ref("");
 const toast = ref("");
 const showAdd = ref(false);
+const travelAccount = ref<AccountView | null>(null);
 const settingsSub = ref(false);
 const activeTab = ref<"checkin" | "data" | "settings">("checkin");
 const statsMounted = ref(false);
@@ -135,25 +138,39 @@ async function primeStatuses(force = false) {
 }
 
 /// 一键签到：后端串行/并发闸门都在 signer 里，前端只负责禁用与汇总。
+async function departAllQuiet(): Promise<TravelDepartResult[]> {
+  try {
+    return await api.workbuddyTravelDepartAll();
+  } catch {
+    return [];
+  }
+}
+
 async function claimAll() {
   if (claimingAll.value) return;
   claimingAll.value = true;
   try {
     const results = await api.claimAll();
-    if (results.length === 0) {
-      flash("没有可签到的账号");
-      return;
+    let summary = "没有可签到的账号";
+    if (results.length > 0) {
+      const count = (outcome: string) =>
+        results.filter((entry) => entry.outcome === outcome).length;
+      const success = count("success");
+      const already = count("already");
+      const inactive = count("inactive");
+      const failed = results.length - success - already - inactive;
+      const parts = [`成功 ${success}`, `已签 ${already}`];
+      if (inactive > 0) parts.push(`未开放 ${inactive}`);
+      if (failed > 0) parts.push(`需处理 ${failed}`);
+      summary = `一键签到完成：${parts.join("，")}`;
     }
-    const count = (outcome: string) =>
-      results.filter((entry) => entry.outcome === outcome).length;
-    const success = count("success");
-    const already = count("already");
-    const inactive = count("inactive");
-    const failed = results.length - success - already - inactive;
-    const parts = [`成功 ${success}`, `已签 ${already}`];
-    if (inactive > 0) parts.push(`未开放 ${inactive}`);
-    if (failed > 0) parts.push(`需处理 ${failed}`);
-    flash(`一键签到完成：${parts.join("，")}`);
+    // 顺带把今天还能出发的 WorkBuddy 宠物派出去；失败不影响签到结果。
+    const departures = await departAllQuiet();
+    const departed = departures.filter((result) => result.outcome === "departed");
+    if (departed.length > 0) {
+      summary += `；派出 ${departed.length} 只宠物`;
+    }
+    flash(summary);
     // 保留旧状态直到新状态返回，避免中途把「一键签到」重新点亮。
     await primeStatuses(true);
   } catch (err) {
@@ -377,6 +394,7 @@ async function saveNote(uid: string, note: string | null) {
         :claiming="claiming"
         @claim="claim"
         @refresh-status="loadStatus"
+        @travel="travelAccount = $event"
       />
       <StatsPage
         v-if="isIOS && statsMounted"
@@ -464,6 +482,12 @@ async function saveNote(uid: string, note: string | null) {
     </div>
 
     <div v-if="toast" class="toast">{{ toast }}</div>
+
+    <TravelModal
+      v-if="travelAccount"
+      :account="travelAccount"
+      @close="travelAccount = null"
+    />
 
     <AddAccount
       v-if="showAdd"

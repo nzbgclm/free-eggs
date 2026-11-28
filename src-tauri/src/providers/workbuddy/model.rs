@@ -142,3 +142,108 @@ pub struct Credits {
     pub remaining: f64,
     pub total: f64,
 }
+
+// ---------- 宠物派出旅行（growth buddy travel） ----------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TravelPhoto {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TravelPlace {
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+    pub description: String,
+    pub cover_url: String,
+    pub duration_hours_min: i64,
+    pub duration_hours_max: i64,
+    pub reward_credit_min: f64,
+    pub reward_credit_max: f64,
+    pub preview_photos: Vec<TravelPhoto>,
+    pub traveling_photos: Vec<TravelPhoto>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TravelBuddy {
+    pub instance_id: i64,
+    pub name: String,
+    pub personality: String,
+    pub rarity: String,
+    pub soul_desc: String,
+    pub base_static_url: String,
+    pub base_animated_url: String,
+    pub full_animated_url: String,
+    pub thumbnail_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TravelStatus {
+    pub state: String,
+    pub buddy_id: i64,
+    pub record_id: i64,
+    pub location: Option<TravelPlace>,
+    /// Unix 秒
+    pub depart_at: i64,
+    /// Unix 秒
+    pub arrive_at: i64,
+    /// Unix 秒
+    pub server_now: i64,
+    pub letter: Option<Value>,
+    pub use_deeplink: String,
+    pub daily_limit_reached: bool,
+    pub duration_hours: i64,
+    pub reward_credit: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TravelConfig {
+    pub locations: Vec<TravelPlace>,
+    pub intro_slogans: Vec<String>,
+    pub server_now: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TravelRecord {
+    pub id: i64,
+    pub location: Option<TravelPlace>,
+    pub depart_at: i64,
+    pub arrive_at: i64,
+    pub reward_credit: f64,
+    pub use_deeplink: String,
+    pub letter: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TravelRecords {
+    pub records: Vec<TravelRecord>,
+    pub total: i64,
+    pub total_page: i64,
+    pub page: i64,
+    pub page_size: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TravelOverview {
+    pub buddy: Option<TravelBuddy>,
+    pub status: TravelStatus,
+    pub config: TravelConfig,
+    pub records: Vec<TravelRecord>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TravelClaim {
+    pub credit: f64,
+    pub message: String,
+    pub data: Value,
+}
