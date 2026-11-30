@@ -194,7 +194,13 @@ export const api = {
   beginAddAccount: (
     expectedUid: string | null = null,
     provider = "workbuddy",
-  ) => invoke<StartAuth>("begin_add_account", { provider, expectedUid }),
+    switchAccount = false,
+  ) =>
+    invoke<StartAuth>("begin_add_account", {
+      provider,
+      expectedUid,
+      switchAccount,
+    }),
   addDoubaoAccount: (cookie: string) =>
     invoke<AccountView>("add_doubao_account", { cookie }),
   openDoubaoLogin: () => invoke<void>("open_doubao_login"),

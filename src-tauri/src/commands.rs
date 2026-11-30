@@ -94,7 +94,9 @@ pub async fn begin_add_account(
     raccoon: State<'_, RaccoonAuth>,
     provider: Option<String>,
     expected_uid: Option<String>,
+    switch_account: Option<bool>,
 ) -> Result<StartAuth, CommandError> {
+    let switch_account = switch_account.unwrap_or(false);
     let provider = match provider.as_deref() {
         None | Some("") => Provider::WorkBuddy,
         Some(value) => Provider::parse(value)
@@ -102,14 +104,14 @@ pub async fn begin_add_account(
     };
     let mut start = match provider {
         Provider::WorkBuddy => auth::begin(manager.inner(), expected_uid).await?,
-        Provider::CodeArts => codearts.inner().begin().await?,
+        Provider::CodeArts => codearts.inner().begin(switch_account).await?,
         Provider::Doubao => {
             return Err(CommandError::new(
                 "unsupported",
                 "豆包使用 Cookie 授权，请粘贴 Cookie 添加",
             ));
         }
-        Provider::Raccoon => raccoon.inner().begin().await?,
+        Provider::Raccoon => raccoon.inner().begin(switch_account).await?,
     };
     // iOS 上应用内 WebView 登录完既没有导航条也没有返回手势，用户出不来；
     // 统一交给系统浏览器（自带返回），完成后再回来点「已登录，继续」。

@@ -29,7 +29,24 @@ const PORTAL_ORIGIN: &str = "https://codearts.huaweicloud.com";
 pub fn portal_landing() -> String {
     format!("{PORTAL_ORIGIN}/portal/")
 }
+/// 换个华为云账号授权时，先让浏览器退出当前登录态，再由 authui 跳回新的授权地址。
+///
+/// authui 的 `/authui/logout?service=` 只是清掉 authui 侧会话再 302 到 service，
+/// 而桌面浏览器里真正让「已登录直接放行」的是 id1 的 SSO 会话，所以先走 AMW 登出。
+pub fn switch_account_url(auth_url: &str) -> String {
+    format!(
+        "{ID_ORIGIN}{LOGOUT_PATH}?service={authui_service}",
+        authui_service = percent_encode(&format!(
+            "{AUTH_ORIGIN}{AUTHUI_LOGOUT_PATH}?service={}",
+            percent_encode(auth_url)
+        ))
+    )
+}
 const AUTHORIZE_PATH: &str = "/portal/authorize";
+const AUTH_ORIGIN: &str = "https://auth.huaweicloud.com";
+const AUTHUI_LOGOUT_PATH: &str = "/authui/logout";
+const ID_ORIGIN: &str = "https://id1.cloud.huawei.com";
+const LOGOUT_PATH: &str = "/AMW/logout";
 const STS_ORIGIN: &str = "https://sts.cn-north-4.myhuaweicloud.com";
 const TOKEN_PATH: &str = "/v1/oauth2/tokens";
 const CALLER_IDENTITY_PATH: &str = "/v5/caller-identity";
@@ -600,4 +617,41 @@ fn hmac_sha256_hex(key: &[u8], input: &[u8]) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC 接受任意长度密钥");
     mac.update(input);
     hex(&mac.finalize().into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_account_logs_out_before_authorizing() {
+        let authorize = authorize_url(51234, "challenge", "ticket");
+        let url = switch_account_url(&authorize);
+        assert!(url.starts_with("https://id1.cloud.huawei.com/AMW/logout?service="));
+        // 两层 service：AMW 登出 -> authui 登出 -> 授权地址，所以授权地址里的 `:` 是 `%253A`。
+        assert!(
+            url.contains("%3Fservice%3Dhttps%253A%252F%252Fcodearts.huaweicloud.com"),
+            "{url}"
+        );
+        assert!(
+            url.contains("%252Fportal%252Fauthorize%253Ftheme%253D2"),
+            "{url}"
+        );
+        assert!(url.ends_with("%2526plugin-version%253D5.1.0"), "{url}");
+        assert!(!url.contains("%26client_id%253Dcodearts="), "{url}");
+    }
+
+    #[test]
+    fn switch_account_keeps_the_authorize_parameters() {
+        let authorize = authorize_url(51234, "challenge", "ticket");
+        let url = switch_account_url(&authorize);
+        for part in [
+            "port%253D51234",
+            "ticket_id%253Dticket",
+            "code_challenge%253Dchallenge",
+            "code_challenge_method%253DSHA-256",
+        ] {
+            assert!(url.contains(part), "{part} missing in {url}");
+        }
+    }
 }

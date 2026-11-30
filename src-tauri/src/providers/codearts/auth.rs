@@ -49,7 +49,9 @@ impl AuthManager {
     }
 
     /// 生成授权链接并启动本地回调监听；调用方负责打开浏览器。
-    pub async fn begin(&self) -> Result<StartAuth> {
+    /// `switch_account` 为真时先让浏览器退出当前华为云登录态：本机已有账号时，
+    /// 浏览器带着上次的会话会直接把新授权交给旧账号，用户就加不了第二个账号。
+    pub async fn begin(&self, switch_account: bool) -> Result<StartAuth> {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
             .context("无法在 127.0.0.1 上启动回调监听")?;
@@ -57,7 +59,12 @@ impl AuthManager {
 
         let (verifier, challenge) = protocol::pkce_pair();
         let dpop_secret = protocol::new_dpop_secret();
-        let auth_url = protocol::authorize_url(port, &challenge, &protocol::ticket());
+        let authorize_url = protocol::authorize_url(port, &challenge, &protocol::ticket());
+        let auth_url = if switch_account {
+            protocol::switch_account_url(&authorize_url)
+        } else {
+            authorize_url
+        };
         let created_at = protocol::now_ms();
 
         let code = Arc::new(Mutex::new(None::<String>));

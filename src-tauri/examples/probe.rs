@@ -400,7 +400,11 @@ async fn cmd_auth(no_open: bool, resume_state: Option<String>, show_raw: bool) -
 
 async fn cmd_codearts_auth(no_open: bool) -> Result<()> {
     let manager = codearts::auth::AuthManager::new()?;
-    let start = manager.begin().await.context("启动 CodeArts 登录失败")?;
+    // probe 只在本地调试用：默认仍按「浏览器已是同一账号」的普通授权跑。
+    let start = manager
+        .begin(false)
+        .await
+        .context("启动 CodeArts 登录失败")?;
 
     println!("[1/3] 华为云登录地址：");
     println!("    {}", start.auth_url);

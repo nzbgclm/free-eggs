@@ -34,6 +34,12 @@ const providerLabel = computed(() => {
 });
 const isCodeArts = computed(() => provider.value === "codearts");
 const isRaccoon = computed(() => provider.value === "raccoon");
+/**
+ * 默认让浏览器先退出登录：本机已有一个 CodeArts 账号时，浏览器带着上次的会话，
+ * 授权会直接回到旧账号，用户就加不了第二个账号。不勾选即刷新旧账号的凭证。
+ */
+const switchAccount = ref(true);
+const canSwitchAccount = computed(() => isCodeArts.value);
 const loginHint = computed(() => {
   if (isCodeArts.value) {
     return "会在浏览器里打开华为云登录页（手机号 + 验证码或扫码）；桌面端登录完成后 App 自动继续，iPhone 上回来点「已登录，继续」即可。";
@@ -205,7 +211,11 @@ async function begin() {
   phase.value = "starting";
   error.value = "";
   try {
-    const s = await api.beginAddAccount(props.expectedUid ?? null, provider.value);
+    const s = await api.beginAddAccount(
+      props.expectedUid ?? null,
+      provider.value,
+      switchAccount.value && canSwitchAccount.value,
+    );
     // 后端已经尝试自动打开；除非确定没打开，否则不再拉起，免得浏览器里弹出两个标签页。
     if (!s.opened || props.ios) await ensureBrowserOpen();
     start.value = s;
@@ -330,6 +340,11 @@ async function copyUrl() {
     urlInput.value?.select();
     note.value = "自动复制失败，已选中链接，请按 ⌘C。";
   }
+}
+
+async function restartSwitching() {
+  switchAccount.value = true;
+  await restart();
 }
 
 async function restart() {
@@ -613,6 +628,16 @@ async function close() {
           <button class="ghost" @click="openBrowser">{{ openLabel }}</button>
         </div>
 
+        <label v-if="canSwitchAccount" class="switch-row">
+          <span v-if="phase === 'waiting'">
+            要加另一个华为云账号？先退出当前登录再
+            <button class="link" @click="restartSwitching">重新发起</button>
+          </span>
+          <span v-else>
+            浏览器会先退出当前华为云登录，再打开授权页，这样就能换成另一个账号登录。
+          </span>
+        </label>
+
         <p class="url-hint">链接 10 分钟内有效；同一账号重复添加不会产生副本。</p>
 
         <div v-if="phase === 'waiting'" class="wait">
@@ -772,6 +797,21 @@ h2 {
 .lead strong {
   color: var(--text);
   font-weight: 600;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.switch-row input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
 }
 
 .label {

@@ -51,7 +51,9 @@ impl AuthManager {
     }
 
     /// 生成授权链接并启动本地回调监听；调用方负责打开浏览器。
-    pub async fn begin(&self) -> Result<StartAuth> {
+    /// `switch_account` 暂不处理：小浣熊的授权页落在官网，没有找到稳定的登出跳转，
+    /// 桌面浏览器里若已是另一个账号，会带着那个账号继续。
+    pub async fn begin(&self, _switch_account: bool) -> Result<StartAuth> {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
             .context("无法在 127.0.0.1 上启动回调监听")?;
