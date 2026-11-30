@@ -107,6 +107,12 @@ pub async fn begin_add_account(
                 "豆包使用 Cookie 授权，请粘贴 Cookie 添加",
             ));
         }
+        Provider::Raccoon => {
+            return Err(CommandError::new(
+                "unsupported",
+                "小浣熊使用 access token 授权，请粘贴 token 添加",
+            ));
+        }
     };
     // iOS 上 CodeArts 需要留在应用内完成回调；交给前端打开 WebView 窗口，
     // 不能把用户丢到 Safari（本地回调端口在后台不可靠）。
@@ -339,6 +345,12 @@ pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
         }
         (Provider::Doubao, ProviderCredential::Doubao(cred)) => {
             providers::doubao::credits(&http, cred)
+                .await
+                .ok()
+                .map(|credits| credits.remaining)
+        }
+        (Provider::Raccoon, ProviderCredential::Raccoon(cred)) => {
+            providers::raccoon::credits(&http, cred)
                 .await
                 .ok()
                 .map(|credits| credits.remaining)
@@ -647,6 +659,64 @@ pub(crate) async fn register_doubao_account(cookie: &str) -> Result<AccountView,
     })
 }
 
+// ---------- 商汤小浣熊 access token 授权 ----------
+
+/// 用一条已登录的小浣熊 access token 验证并添加账号。
+#[tauri::command]
+pub async fn add_raccoon_account(access_token: String) -> Result<AccountView, CommandError> {
+    register_raccoon_account(&access_token).await
+}
+
+pub(crate) async fn register_raccoon_account(
+    access_token: &str,
+) -> Result<AccountView, CommandError> {
+    let http = net::http_client()?;
+    let (uid, credential) = providers::raccoon::login(&http, access_token).await?;
+    let now = auth::now_ms();
+    let existing = store::find_account(Provider::Raccoon, &uid)?;
+    let nickname = existing
+        .as_ref()
+        .map(|account| account.nickname.clone())
+        .unwrap_or_else(|| {
+            let suffix: String = uid
+                .chars()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            format!("小浣熊 {suffix}")
+        });
+    let account = Account {
+        uid: uid.clone(),
+        nickname,
+        uin: None,
+        domain: "raccoon".to_string(),
+        provider: Provider::Raccoon,
+        enabled: true,
+        note: existing.as_ref().and_then(|account| account.note.clone()),
+        origin: Origin::BrowserAuth,
+        created_at: existing
+            .as_ref()
+            .map(|account| account.created_at)
+            .unwrap_or(now),
+        last_refresh_at: Some(now),
+        token_expires_at: Some(credential.expires_at),
+        refresh_expires_at: None,
+    };
+    store::save_credential(
+        Provider::Raccoon,
+        &uid,
+        &ProviderCredential::Raccoon(credential),
+    )?;
+    store::upsert_account(account.clone())?;
+    Ok(AccountView {
+        has_credential: true,
+        account,
+    })
+}
+
 static DOUBAO_LOGIN_ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn doubao_log(message: &str) {
@@ -863,6 +933,131 @@ pub fn close_doubao_login(app: AppHandle) -> Result<(), CommandError> {
     use std::sync::atomic::Ordering;
     DOUBAO_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("doubao-login") {
+        let _ = window.close();
+    }
+    Ok(())
+}
+
+// ---------- 商汤小浣熊：应用内登录 + 自动读取令牌 ----------
+
+static RACCOON_LOGIN_ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn raccoon_log(message: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/freeeggs-raccoon.log")
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
+/// 打开小浣熊登录窗口。登录成功后从该 WebView 的 localStorage 里读出
+/// IAM 下发的 access token（与客户端 `auth.json` 里的同一字段），
+/// 验证并保存账号后关闭窗口。不读取客户端数据目录、不解密任何文件。
+#[tauri::command]
+pub fn open_raccoon_login(app: AppHandle) -> Result<(), CommandError> {
+    use std::sync::atomic::Ordering;
+    let attempt = RACCOON_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst) + 1;
+    raccoon_log(&format!("open: attempt={attempt}"));
+    if let Some(window) = app.get_webview_window("raccoon-login") {
+        let _ = window.close();
+    }
+    let mut opened = None;
+    let mut last_error = String::new();
+    for _ in 0..6 {
+        let url: tauri::Url = "https://xiaohuanxiong.com/login"
+            .parse()
+            .map_err(|err| CommandError::new("window", format!("无效的小浣熊地址：{err}")))?;
+        match WebviewWindowBuilder::new(&app, "raccoon-login", WebviewUrl::External(url))
+            .title("登录商汤小浣熊")
+            .inner_size(480.0, 720.0)
+            .min_inner_size(360.0, 600.0)
+            .build()
+        {
+            Ok(window) => {
+                opened = Some(window);
+                break;
+            }
+            Err(err) => {
+                last_error = err.to_string();
+                std::thread::sleep(std::time::Duration::from_millis(180));
+            }
+        }
+    }
+    let window = opened.ok_or_else(|| {
+        CommandError::new("window", format!("打开小浣熊登录窗口失败：{last_error}"))
+    })?;
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = window.show();
+        let _ = window.set_focus();
+        // 登录后页面会把 IAM 下发的 access token 写进 localStorage；
+        // 用一段脚本把 token 写到 document.title，Rust 侧轮询标题取回。
+        let probe = r#"(function(){
+            try {
+                var best = "";
+                for (var i = 0; i < localStorage.length; i++) {
+                    var v = localStorage.getItem(localStorage.key(i)) || "";
+                    var m = v.match(/eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+/);
+                    if (m && m[0].length > best.length) best = m[0];
+                }
+                if (best) document.title = "RACCOON_TOKEN:" + best;
+            } catch (e) {}
+        })()"#;
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            if RACCOON_LOGIN_ATTEMPT.load(Ordering::SeqCst) != attempt {
+                return;
+            }
+            if app2.get_webview_window("raccoon-login").is_none() {
+                raccoon_log("window gone");
+                let _ = app2.emit("raccoon-login-failed", "登录窗口已关闭");
+                return;
+            }
+            let _ = window.eval(probe);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let title = window.title().unwrap_or_default();
+            let token = title
+                .strip_prefix("RACCOON_TOKEN:")
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            raccoon_log(&format!("title_token_len={}", token.len()));
+            if token.is_empty() {
+                continue;
+            }
+            match register_raccoon_account(&token).await {
+                Ok(view) => {
+                    raccoon_log(&format!("register ok: {}", view.account.uid));
+                    if RACCOON_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
+                        let _ = app2.emit("raccoon-added", &view);
+                    }
+                }
+                Err(err) => {
+                    raccoon_log(&format!("register error: {}", err.message));
+                    if RACCOON_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
+                        let _ = app2.emit("raccoon-login-failed", err.message);
+                    }
+                }
+            }
+            let _ = window.close();
+            return;
+        }
+        if RACCOON_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
+            let _ = app2.emit("raccoon-login-failed", "登录超时，请重试");
+        }
+        let _ = window.close();
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_raccoon_login(app: AppHandle) -> Result<(), CommandError> {
+    use std::sync::atomic::Ordering;
+    RACCOON_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("raccoon-login") {
         let _ = window.close();
     }
     Ok(())

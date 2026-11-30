@@ -1,0 +1,39 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0.15" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#F7F8FA"/>
+      <stop offset="1" stop-color="#E3E6EB"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0.25" y1="0" x2="0.75" y2="1">
+      <stop offset="0" stop-color="#2E333A"/>
+      <stop offset="1" stop-color="#1B1F24"/>
+    </linearGradient>
+    <mask id="cut">
+      <rect width="1024" height="1024" fill="#000"/>
+      <g transform="translate(512 512) scale(1.12) translate(-499 -447)">
+        <path d="M 298,478
+                 C 292,432 306,392 330,372
+                 C 344,356 340,326 332,296 L 326,224
+                 Q 324,202 344,214 L 418,296
+                 L 452,300 L 470,238
+                 Q 476,218 492,234 L 542,318
+                 C 622,330 688,384 700,462
+                 C 712,542 688,612 638,652
+                 C 578,692 500,702 440,674
+                 C 400,662 360,642 336,602
+                 C 316,572 296,530 298,478 Z" fill="#fff"/>
+        <ellipse cx="392" cy="462" rx="26" ry="31" fill="#000"/>
+        <g stroke="#000" stroke-width="15" stroke-linecap="round" fill="none">
+          <path d="M 600,412 L 646,396"/>
+          <path d="M 612,452 L 660,446"/>
+          <path d="M 606,492 L 650,500"/>
+        </g>
+      </g>
+    </mask>
+  </defs>
+
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+  <rect x="3" y="3" width="1018" height="1018" rx="229" fill="none" stroke="#20242A" stroke-opacity="0.06" stroke-width="5"/>
+  <rect width="1024" height="1024" rx="232" fill="url(#ink)" mask="url(#cut)"/>
+</svg>

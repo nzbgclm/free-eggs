@@ -4,22 +4,25 @@ import type { AccountView, CheckinState } from "../api";
 import workbuddyIcon from "../assets/workbuddy.png";
 import codeartsIcon from "../assets/codearts.png";
 import doubaoIcon from "../assets/doubao.png";
+import raccoonIcon from "../assets/raccoon.png";
 
 const props = defineProps<{
   accounts: AccountView[];
   statuses: Record<string, CheckinState>;
 }>();
 
-const PROVIDER_ORDER = ["workbuddy", "codearts", "doubao"];
+const PROVIDER_ORDER = ["workbuddy", "codearts", "doubao", "raccoon"];
 const PROVIDER_NAMES: Record<string, string> = {
   workbuddy: "WorkBuddy",
   codearts: "CodeArts",
   doubao: "豆包",
+  raccoon: "商汤小浣熊",
 };
 const PROVIDER_ICONS: Record<string, string> = {
   workbuddy: workbuddyIcon,
   codearts: codeartsIcon,
   doubao: doubaoIcon,
+  raccoon: raccoonIcon,
 };
 
 function providerName(provider: string) {

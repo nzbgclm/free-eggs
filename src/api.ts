@@ -197,6 +197,10 @@ export const api = {
   ) => invoke<StartAuth>("begin_add_account", { provider, expectedUid }),
   addDoubaoAccount: (cookie: string) =>
     invoke<AccountView>("add_doubao_account", { cookie }),
+  addRaccoonAccount: (accessToken: string) =>
+    invoke<AccountView>("add_raccoon_account", { accessToken }),
+  openRaccoonLogin: () => invoke<void>("open_raccoon_login"),
+  closeRaccoonLogin: () => invoke<void>("close_raccoon_login"),
   openDoubaoLogin: () => invoke<void>("open_doubao_login"),
   closeDoubaoLogin: () => invoke<void>("close_doubao_login"),
   pollAddAccount: (provider = "workbuddy") =>

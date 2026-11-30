@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import workbuddyIcon from "../assets/workbuddy.png";
 import codeartsIcon from "../assets/codearts.png";
 import doubaoIcon from "../assets/doubao.png";
+import raccoonIcon from "../assets/raccoon.png";
 import {
   api,
   errorMessage,
@@ -28,6 +29,7 @@ const provider = computed(() => selected.value || "workbuddy");
 const providerLabel = computed(() => {
   if (provider.value === "codearts") return "CodeArts";
   if (provider.value === "doubao") return "豆包";
+  if (provider.value === "raccoon") return "商汤小浣熊";
   return "WorkBuddy";
 });
 const isCodeArts = computed(() => provider.value === "codearts");
@@ -54,11 +56,14 @@ const phase = ref<
   | "waiting"
   | "doubao"
   | "cookie"
+  | "raccoon"
   | "done"
   | "expired"
   | "error"
 >("starting");
 const cookieText = ref("");
+const raccoonToken = ref("");
+const raccoonBusy = ref(false);
 const cookieBusy = ref(false);
 const account = ref<Account | null>(null);
 const error = ref("");
@@ -90,6 +95,7 @@ let unlisteners: UnlistenFn[] = [];
 
 onMounted(() => {
   void setupDoubaoListeners();
+  void setupRaccoonListeners();
   clockTimer = window.setInterval(() => {
     now.value = Date.now();
   }, 1000);
@@ -99,6 +105,9 @@ onMounted(() => {
   } else if (selected.value === "doubao") {
     if (props.ios) phase.value = "cookie";
     else void startDoubaoLogin();
+  } else if (selected.value === "raccoon") {
+    if (props.ios) phase.value = "raccoon";
+    else void startRaccoonLogin();
   } else if (selected.value) {
     void begin();
   } else {
@@ -111,6 +120,7 @@ onBeforeUnmount(() => {
   for (const release of unlisteners) release();
   unlisteners = [];
   if (phase.value === "doubao") void api.closeDoubaoLogin().catch(() => {});
+  if (phase.value === "raccoon") void api.closeRaccoonLogin().catch(() => {});
 });
 
 function stopTimers() {
@@ -132,7 +142,32 @@ function choose(value: string) {
     void startDoubaoLogin();
     return;
   }
+  if (value === "raccoon") {
+    raccoonToken.value = "";
+    if (props.ios) {
+      phase.value = "raccoon";
+      return;
+    }
+    void startRaccoonLogin();
+    return;
+  }
   void begin();
+}
+
+async function setupRaccoonListeners() {
+  unlisteners.push(
+    await listen<Account>("raccoon-added", (event) => {
+      account.value = event.payload;
+      phase.value = "done";
+      window.setTimeout(() => emit("done", event.payload, false), 700);
+    }),
+  );
+  unlisteners.push(
+    await listen<string>("raccoon-login-failed", (event) => {
+      if (phase.value !== "raccoon") return;
+      error.value = event.payload || "登录失败，请重试";
+    }),
+  );
 }
 
 async function setupDoubaoListeners() {
@@ -191,6 +226,40 @@ async function addDoubao() {
     error.value = errorMessage(err);
   } finally {
     cookieBusy.value = false;
+  }
+}
+
+async function startRaccoonLogin() {
+  phase.value = "raccoon";
+  error.value = "";
+  try {
+    await api.openRaccoonLogin();
+  } catch (err) {
+    error.value = errorMessage(err);
+  }
+}
+
+async function cancelRaccoon() {
+  await api.closeRaccoonLogin().catch(() => {});
+  phase.value = "choosing";
+  selected.value = "";
+  error.value = "";
+}
+
+async function addRaccoon() {
+  const token = raccoonToken.value.trim();
+  if (!token || raccoonBusy.value) return;
+  raccoonBusy.value = true;
+  error.value = "";
+  try {
+    const view = await api.addRaccoonAccount(token);
+    account.value = view;
+    phase.value = "done";
+    window.setTimeout(() => emit("done", view, false), 700);
+  } catch (err) {
+    error.value = errorMessage(err);
+  } finally {
+    raccoonBusy.value = false;
   }
 }
 
@@ -467,6 +536,26 @@ async function close() {
             <path d="M9 6l6 6-6 6" />
           </svg>
         </button>
+        <button class="choose-card" @click="choose('raccoon')">
+          <img :src="raccoonIcon" alt="" class="choose-icon" />
+          <span class="choose-text">
+            <strong>商汤小浣熊</strong>
+            <span>粘贴登录令牌，每日登录送积分</span>
+          </span>
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            class="choose-chevron"
+            aria-hidden="true"
+          >
+            <path d="M9 6l6 6-6 6" />
+          </svg>
+        </button>
       </div>
 
       <div v-else-if="phase === 'doubao'" class="cookie">
@@ -490,6 +579,52 @@ async function close() {
           <button v-if="!props.ios" class="primary" @click="startDoubaoLogin">
             重新打开登录窗口
           </button>
+        </div>
+      </div>
+
+      <div v-else-if="phase === 'raccoon' && props.ios" class="cookie">
+        <p class="lead">
+          在电脑上登录 xiaohuanxiong.com，打开开发者工具 → Application → Local
+          Storage → 复制其中以 eyJ 开头的 access token 粘贴到这里。iPhone 上无法直接登录小浣熊网页版。
+        </p>
+        <textarea
+          v-model="raccoonToken"
+          class="cookie-input"
+          rows="5"
+          placeholder="粘贴 access token（JWT，形如 eyJhbGciOi...）"
+          spellcheck="false"
+        ></textarea>
+        <p class="url-hint">
+          令牌会过期，失效后重新取一次即可；同一账号重复添加不会产生副本。
+        </p>
+        <div v-if="error" class="notice bad">{{ error }}</div>
+        <div class="cookie-actions">
+          <button class="ghost" @click="back">返回</button>
+          <button
+            class="primary"
+            :disabled="raccoonBusy || !raccoonToken.trim()"
+            @click="addRaccoon"
+          >
+            {{ raccoonBusy ? "正在验证…" : "验证并添加" }}
+          </button>
+        </div>
+      </div>
+
+      <div v-else-if="phase === 'raccoon'" class="cookie">
+        <p class="lead">
+          已打开小浣熊登录窗口：在弹窗里登录后会自动读取登录态并添加账号，不需要手动复制令牌。
+        </p>
+        <div class="wait">
+          <span class="spinner small" aria-hidden="true"></span>
+          <div>
+            <strong>等待小浣熊登录…</strong>
+            <p>如果窗口被关掉，可以重新打开；登录成功后本页会自动完成。</p>
+          </div>
+        </div>
+        <div v-if="error" class="notice bad">{{ error }}</div>
+        <div class="cookie-actions">
+          <button class="ghost" @click="cancelRaccoon">取消</button>
+          <button class="primary" @click="startRaccoonLogin">重新打开登录窗口</button>
         </div>
       </div>
 
@@ -596,7 +731,7 @@ async function close() {
       </template>
 
       <footer
-        v-if="phase !== 'choosing' && phase !== 'cookie' && phase !== 'doubao' && phase !== 'done'"
+        v-if="phase !== 'choosing' && phase !== 'cookie' && phase !== 'doubao' && phase !== 'raccoon' && phase !== 'done'"
         class="foot"
       >
         <button class="ghost" @click="cancelLogin">

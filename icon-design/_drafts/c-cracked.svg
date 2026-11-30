@@ -1,0 +1,42 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bgC" x1="0.15" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#F8F9FB"/>
+      <stop offset="1" stop-color="#E4E7EC"/>
+    </linearGradient>
+    <linearGradient id="inkC" x1="0.25" y1="0" x2="0.75" y2="1">
+      <stop offset="0" stop-color="#2E333A"/>
+      <stop offset="1" stop-color="#1B1F24"/>
+    </linearGradient>
+
+    <clipPath id="aboveC" clipPathUnits="userSpaceOnUse">
+      <path transform="rotate(-13 512 512)"
+            d="M 172,482 L 298,436 L 344,502 L 416,408 L 484,472 L 548,388 L 618,450 L 686,396 L 852,460 L 852,-40 L 172,-40 Z"/>
+    </clipPath>
+    <clipPath id="belowC" clipPathUnits="userSpaceOnUse">
+      <path transform="rotate(-13 512 512)"
+            d="M 172,482 L 298,436 L 344,502 L 416,408 L 484,472 L 548,388 L 618,450 L 686,396 L 852,460 L 852,1064 L 172,1064 Z"/>
+    </clipPath>
+
+    <mask id="mCutC">
+      <rect width="1024" height="1024" fill="#000"/>
+      <g clip-path="url(#aboveC)">
+        <g transform="rotate(-13 512 512) translate(-6,-26) rotate(-3.5 512 512)">
+          <path d="M 0,-300 C 112,-300 235,-118 235,62 C 235,208 130,300 0,300 C -130,300 -235,208 -235,62 C -235,-118 -112,-300 0,-300 Z"
+                transform="translate(512 512)" fill="#fff"/>
+        </g>
+      </g>
+      <g clip-path="url(#belowC)">
+        <g transform="rotate(-13 512 512)">
+          <path d="M 0,-300 C 112,-300 235,-118 235,62 C 235,208 130,300 0,300 C -130,300 -235,208 -235,62 C -235,-118 -112,-300 0,-300 Z"
+                transform="translate(512 512)" fill="#fff"/>
+        </g>
+      </g>
+    </mask>
+  </defs>
+
+  <rect width="1024" height="1024" rx="232" fill="url(#bgC)"/>
+  <rect x="3" y="3" width="1018" height="1018" rx="229" fill="none" stroke="#20242A" stroke-opacity="0.06" stroke-width="5"/>
+  <rect width="1024" height="1024" rx="232" fill="url(#inkC)" mask="url(#mCutC)"/>
+</svg>

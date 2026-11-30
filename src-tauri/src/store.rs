@@ -453,9 +453,10 @@ fn account_from_meta(meta: AccountMeta) -> Account {
             Some(credential.token_expires_at),
             Some(credential.refresh_expires_at),
         ),
-        Some(ProviderCredential::CodeArts(_)) | Some(ProviderCredential::Doubao(_)) | None => {
-            (None, None)
-        }
+        Some(ProviderCredential::CodeArts(_))
+        | Some(ProviderCredential::Doubao(_))
+        | Some(ProviderCredential::Raccoon(_))
+        | None => (None, None),
     };
     Account {
         uid: meta.uid,

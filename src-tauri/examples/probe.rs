@@ -19,7 +19,7 @@ use free_eggs_lib::providers::workbuddy::model::{
     AuthPoll, AuthSession, CheckinStatus, ClaimReport, Profile, StatusReport,
 };
 use free_eggs_lib::providers::{self, Provider, ProviderCredential};
-use free_eggs_lib::providers::{codearts, doubao};
+use free_eggs_lib::providers::{codearts, doubao, raccoon};
 use free_eggs_lib::store;
 use serde_json::Value;
 
@@ -135,6 +135,34 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow!("用法: probe doubao-credits <uid>"))?;
             cmd_doubao_credits(uid).await
         }
+        Some("raccoon-login") => {
+            let path = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| anyhow!("用法: probe raccoon-login <token-file>"))?;
+            cmd_raccoon_login(path).await
+        }
+        Some("raccoon-status") => {
+            let uid = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| anyhow!("用法: probe raccoon-status <uid>"))?;
+            cmd_raccoon_status(uid).await
+        }
+        Some("raccoon-credits") => {
+            let uid = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| anyhow!("用法: probe raccoon-credits <uid>"))?;
+            cmd_raccoon_credits(uid).await
+        }
+        Some("raccoon-claim") => {
+            let uid = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| anyhow!("用法: probe raccoon-claim <uid>"))?;
+            cmd_raccoon_claim(uid).await
+        }
         Some("doubao-claim") => {
             let uid = args
                 .get(1)
@@ -175,6 +203,10 @@ fn print_usage() {
     println!("  doubao-status <uid>             查询今日签到状态");
     println!("  doubao-credits <uid>            查询活动赠送额度余额");
     println!("  doubao-claim <uid>              领取 200 额度（按天幂等）");
+    println!("  raccoon-login <token-file>      用 access token（0600 文件）验证并保存账号");
+    println!("  raccoon-status <uid>            查询小浣熊积分状态");
+    println!("  raccoon-credits <uid>           查询小浣熊积分余额");
+    println!("  raccoon-claim <uid>             领取每日登录积分（按天幂等）");
 }
 
 // ---------- auth ----------
@@ -523,7 +555,9 @@ async fn cmd_codearts_claim(uid: &str) -> Result<()> {
 fn load_codearts_credential(uid: &str) -> Result<codearts::model::Credential> {
     match store::load_credential(Provider::CodeArts, uid).context("读取本机凭证失败")? {
         ProviderCredential::CodeArts(credential) => Ok(credential),
-        ProviderCredential::WorkBuddy(_) | ProviderCredential::Doubao(_) => {
+        ProviderCredential::WorkBuddy(_)
+        | ProviderCredential::Doubao(_)
+        | ProviderCredential::Raccoon(_) => {
             bail!("本地凭证类型不是 CodeArts")
         }
     }
@@ -728,6 +762,116 @@ async fn cmd_doubao_claim(uid: &str) -> Result<()> {
     Ok(())
 }
 
+// ---------- 商汤小浣熊 ----------
+
+async fn cmd_raccoon_login(path: &str) -> Result<()> {
+    let token =
+        std::fs::read_to_string(path).with_context(|| format!("读取 token 文件失败：{path}"))?;
+    let http = net::http_client()?;
+    let (uid, credential) = raccoon::login(&http, &token)
+        .await
+        .context("小浣熊 access token 验证失败")?;
+    let now = now_ms();
+    let existing = store::find_account(Provider::Raccoon, &uid)?;
+    let suffix: String = uid
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let account = Account {
+        uid: uid.clone(),
+        nickname: existing
+            .as_ref()
+            .map(|a| a.nickname.clone())
+            .unwrap_or_else(|| format!("小浣熊 {suffix}")),
+        uin: None,
+        domain: "raccoon".to_string(),
+        provider: Provider::Raccoon,
+        enabled: existing.as_ref().map(|a| a.enabled).unwrap_or(true),
+        note: existing.as_ref().and_then(|a| a.note.clone()),
+        origin: Origin::BrowserAuth,
+        created_at: existing.as_ref().map(|a| a.created_at).unwrap_or(now),
+        last_refresh_at: Some(now),
+        token_expires_at: Some(credential.expires_at),
+        refresh_expires_at: None,
+    };
+    store::save_credential(
+        Provider::Raccoon,
+        &uid,
+        &ProviderCredential::Raccoon(credential.clone()),
+    )?;
+    store::upsert_account(account)?;
+    println!("=== raccoon login ===\nuid={uid}");
+    println!("凭证（已打码）: {credential:?}");
+    println!("已保存到 {}", store::credentials_path().display());
+    println!("下一步: probe raccoon-status {uid}");
+    Ok(())
+}
+
+async fn cmd_raccoon_status(uid: &str) -> Result<()> {
+    let account = store::find_account(Provider::Raccoon, uid)?.ok_or_else(|| {
+        anyhow!("本地没有 raccoon uid={uid} 的账号；请先运行 probe raccoon-login")
+    })?;
+    let http = net::http_client()?;
+    let credential = load_raccoon_credential(uid)?;
+    let report = providers::status(&http, &account, &ProviderCredential::Raccoon(credential))
+        .await
+        .context("调用小浣熊状态接口失败")?;
+    println!(
+        "=== raccoon status ===\nHTTP {}  endpoint={}  domain={}  ok={}",
+        report.http_status, report.endpoint, report.domain, report.ok
+    );
+    print_attempts(&report);
+    println!("--- data 全字段（已打码）---");
+    println!("{}", pretty(&client::redact(&report.data)));
+    println!("--- 解析摘要 ---");
+    print_status_summary(&report);
+    Ok(())
+}
+
+async fn cmd_raccoon_credits(uid: &str) -> Result<()> {
+    let http = net::http_client()?;
+    let credential = load_raccoon_credential(uid)?;
+    let credits = raccoon::credits(&http, &credential)
+        .await
+        .context("查询小浣熊积分失败")?;
+    println!(
+        "=== raccoon credits ===\nremaining={} total={}",
+        credits.remaining, credits.total
+    );
+    Ok(())
+}
+
+async fn cmd_raccoon_claim(uid: &str) -> Result<()> {
+    let account = store::find_account(Provider::Raccoon, uid)?.ok_or_else(|| {
+        anyhow!("本地没有 raccoon uid={uid} 的账号；请先运行 probe raccoon-login")
+    })?;
+    let http = net::http_client()?;
+    let credential = load_raccoon_credential(uid)?;
+    let report = providers::claim(&http, &account, &ProviderCredential::Raccoon(credential))
+        .await
+        .context("调用小浣熊领取接口失败")?;
+    println!(
+        "=== raccoon claim ===\nHTTP {}  endpoint={}  domain={}  ok={}",
+        report.http_status, report.endpoint, report.domain, report.ok
+    );
+    print_attempts_claim(&report);
+    print_claim_summary(&report);
+    println!("--- data 全字段（已打码）---");
+    println!("{}", pretty(&client::redact(&report.data)));
+    Ok(())
+}
+
+fn load_raccoon_credential(uid: &str) -> Result<raccoon::model::Credential> {
+    match store::load_credential(Provider::Raccoon, uid).context("读取本机凭证失败")? {
+        ProviderCredential::Raccoon(credential) => Ok(credential),
+        _ => bail!("本地凭证类型不是小浣熊"),
+    }
+}
+
 fn load_doubao_credential(uid: &str) -> Result<doubao::model::Credential> {
     match store::load_credential(Provider::Doubao, uid).context("读取本机凭证失败")? {
         ProviderCredential::Doubao(credential) => Ok(credential),
@@ -894,7 +1038,9 @@ fn load_account(uid: &str) -> Result<Account> {
 fn load_credential(uid: &str) -> Result<free_eggs_lib::providers::workbuddy::model::Credential> {
     match store::load_credential(Provider::WorkBuddy, uid).context("读取本机凭证失败")? {
         ProviderCredential::WorkBuddy(credential) => Ok(credential),
-        ProviderCredential::CodeArts(_) | ProviderCredential::Doubao(_) => {
+        ProviderCredential::CodeArts(_)
+        | ProviderCredential::Doubao(_)
+        | ProviderCredential::Raccoon(_) => {
             bail!("本地凭证类型不是 WorkBuddy")
         }
     }

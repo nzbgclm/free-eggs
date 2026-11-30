@@ -6,6 +6,7 @@
 
 pub mod codearts;
 pub mod doubao;
+pub mod raccoon;
 pub mod workbuddy;
 
 use anyhow::Result;
@@ -27,6 +28,8 @@ pub enum Provider {
     CodeArts,
     #[serde(rename = "doubao")]
     Doubao,
+    #[serde(rename = "raccoon")]
+    Raccoon,
 }
 
 impl Provider {
@@ -36,6 +39,7 @@ impl Provider {
             "" | "workbuddy" => Some(Self::WorkBuddy),
             "codearts" => Some(Self::CodeArts),
             "doubao" => Some(Self::Doubao),
+            "raccoon" => Some(Self::Raccoon),
             _ => None,
         }
     }
@@ -45,6 +49,7 @@ impl Provider {
             Self::WorkBuddy => "workbuddy",
             Self::CodeArts => "codearts",
             Self::Doubao => "doubao",
+            Self::Raccoon => "raccoon",
         }
     }
 
@@ -65,6 +70,13 @@ impl Provider {
                 browser_auth: true,
             },
             Self::Doubao => Capabilities {
+                can_query_status: true,
+                can_claim: true,
+                shows_streak: false,
+                shows_credit: true,
+                browser_auth: false,
+            },
+            Self::Raccoon => Capabilities {
                 can_query_status: true,
                 can_claim: true,
                 shows_streak: false,
@@ -96,6 +108,8 @@ pub enum ProviderCredential {
     CodeArts(codearts::model::Credential),
     #[serde(rename = "doubao")]
     Doubao(doubao::model::Credential),
+    #[serde(rename = "raccoon")]
+    Raccoon(raccoon::model::Credential),
 }
 
 impl ProviderCredential {
@@ -104,6 +118,7 @@ impl ProviderCredential {
             Self::WorkBuddy(_) => Provider::WorkBuddy,
             Self::CodeArts(_) => Provider::CodeArts,
             Self::Doubao(_) => Provider::Doubao,
+            Self::Raccoon(_) => Provider::Raccoon,
         }
     }
 
@@ -113,6 +128,7 @@ impl ProviderCredential {
             Self::WorkBuddy(credential) => Some(credential.token_expires_at),
             Self::CodeArts(credential) => Some(credential.expires_at),
             Self::Doubao(_) => None,
+            Self::Raccoon(credential) => Some(credential.expires_at),
         }
     }
 }
@@ -123,6 +139,7 @@ impl std::fmt::Debug for ProviderCredential {
             Self::WorkBuddy(credential) => f.debug_tuple("WorkBuddy").field(credential).finish(),
             Self::CodeArts(credential) => f.debug_tuple("CodeArts").field(credential).finish(),
             Self::Doubao(credential) => f.debug_tuple("Doubao").field(credential).finish(),
+            Self::Raccoon(credential) => f.debug_tuple("Raccoon").field(credential).finish(),
         }
     }
 }
@@ -146,6 +163,9 @@ pub async fn status(
         (Provider::Doubao, ProviderCredential::Doubao(credential)) => {
             doubao::status(client, account, credential).await
         }
+        (Provider::Raccoon, ProviderCredential::Raccoon(credential)) => {
+            raccoon::status(client, account, credential).await
+        }
         (provider, credential) => Err(anyhow::anyhow!(
             "账号供应商 {} 与凭证类型 {} 不一致",
             provider.as_str(),
@@ -168,6 +188,9 @@ pub async fn claim(
         }
         (Provider::Doubao, ProviderCredential::Doubao(credential)) => {
             doubao::claim(client, account, credential).await
+        }
+        (Provider::Raccoon, ProviderCredential::Raccoon(credential)) => {
+            raccoon::claim(client, account, credential).await
         }
         (provider, credential) => Err(anyhow::anyhow!(
             "账号供应商 {} 与凭证类型 {} 不一致",
