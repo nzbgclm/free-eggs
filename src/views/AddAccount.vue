@@ -206,18 +206,31 @@ async function begin() {
   error.value = "";
   try {
     const s = await api.beginAddAccount(props.expectedUid ?? null, provider.value);
+    // 后端已经尝试自动打开；除非确定没打开，否则不再拉起，免得浏览器里弹出两个标签页。
+    if (!s.opened || props.ios) await ensureBrowserOpen();
     start.value = s;
     now.value = Date.now();
     phase.value = "waiting";
     beginPolling();
-    if (props.ios) {
-      // iOS 上所有供应商都走系统浏览器：应用内 WebView 没有导航条和返回手势，
-      // 用户登录完出不来。后端也会尝试自动打开，这里补一次不致命的兜底。
-      note.value = "已尝试在浏览器中打开授权页，若没有弹出请点「打开浏览器」。";
-    }
   } catch (err) {
     phase.value = "error";
     error.value = errorMessage(err);
+  }
+}
+
+/**
+ * 拉起系统浏览器打开授权页。
+ *
+ * iOS 的 App 会把「从后台唤起 Safari」当成一次应用切换，用户切回来时
+ * `begin_add_account` 这一轮才真正返回，所以「已经自动打开」的标记此时并不可信；
+ * 与其让用户再手点一次，不如补发一次，网络层很快就把重复的请求幂等掉了。
+ * 真出现两个标签页，也只会有一个拿到授权码。
+ */
+async function ensureBrowserOpen() {
+  try {
+    await api.openPendingAuth(provider.value);
+  } catch (err) {
+    note.value = `无法自动打开浏览器，请点「打开浏览器」：${errorMessage(err)}`;
   }
 }
 
