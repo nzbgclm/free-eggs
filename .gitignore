@@ -28,3 +28,6 @@ dist-ssr
 
 # Tauri iOS 生成工程（xcodegen 可重建）
 src-tauri/gen/
+
+# 图标设计草稿（本地素材，不进仓库）
+/icon-design/
