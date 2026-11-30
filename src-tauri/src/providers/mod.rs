@@ -81,7 +81,7 @@ impl Provider {
                 can_claim: true,
                 shows_streak: false,
                 shows_credit: true,
-                browser_auth: false,
+                browser_auth: true,
             },
         }
     }

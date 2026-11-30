@@ -9,6 +9,7 @@
 //! 鉴权是 IAM 签发的 Bearer access token（JWT，`sub` 为平台用户 id）。
 
 use anyhow::{Context, Result, anyhow};
+use rand::RngCore;
 use reqwest::Client;
 use serde_json::{Value, json};
 
@@ -23,6 +24,14 @@ const REFRESH_PATH: &str = "/api/web/auth/v1/refresh";
 
 const CLIENT_PLATFORM: &str = "desktop-macos";
 const CLIENT_VERSION: &str = "v1.2.6";
+
+/// 网页版登录/授权入口。`desktop_callback=loopback` 是厂商给桌面客户端
+/// 预留的通道：授权码由浏览器整页跳转到本机端口交回。
+const AUTHORIZE_PATH: &str = "/authorize";
+const LOOPBACK_PATH: &str = "/auth/callback";
+const EXCHANGE_PATH: &str = "/api/web/auth/v1/login_with_authorization_code";
+/// 授权页上展示的应用名（本 App 自己，不冒充官方客户端）。
+const APP_NAME: &str = "FreeEggs";
 
 /// 未登录 / token 失效时服务端返回的业务码。
 const AUTH_EXPIRED_CODE: i64 = 200001;
@@ -153,6 +162,104 @@ pub async fn refresh(client: &Client, refresh_token: &str) -> Result<(String, St
         return Err(anyhow!("小浣熊刷新未返回新的 access token"));
     }
     Ok((access, refresh))
+}
+
+// ---- 浏览器授权（与 CodeArts 同一套 loopback 结构） -------------------------
+
+/// 本机回调地址：授权页只接受这个精确形状。
+pub fn redirect_uri(port: u16) -> String {
+    format!("http://127.0.0.1:{port}{LOOPBACK_PATH}")
+}
+
+/// 32 字节随机数的 hex，授权页要求恰好 64 位小写十六进制。
+pub fn new_state() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 浏览器要打开的授权页地址。
+pub fn authorize_url(port: u16, state: &str) -> String {
+    format!(
+        "{ORIGIN}{AUTHORIZE_PATH}?lang=zh&login_source=desktop&desktop_callback=loopback&appname={app}&state={state}&redirect={redirect}",
+        app = percent_encode(APP_NAME),
+        redirect = percent_encode(&redirect_uri(port)),
+    )
+}
+
+/// 用一次性授权码换 access / refresh token。
+///
+/// 授权页在发码前会校验人机验证（`captcha_result`），没过时服务端给的是
+/// 明确的业务码；这里把它翻译成用户能懂的一句话。
+pub async fn login_with_authorization_code(
+    client: &Client,
+    authorization_code: &str,
+) -> Result<Credential> {
+    let code = authorization_code.trim();
+    if code.is_empty() {
+        return Err(anyhow!("小浣熊授权码为空"));
+    }
+    let response = client
+        .post(format!("{ORIGIN}{EXCHANGE_PATH}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header("X-Client-Platform", CLIENT_PLATFORM)
+        .header("X-Client-Version", CLIENT_VERSION)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .json(&json!({ "authorization_code": code }))
+        .send()
+        .await
+        .context("请求小浣熊授权码换取登录态失败")?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .context("读取小浣熊授权码换取响应失败")?;
+    let value: Value = serde_json::from_str(&text)
+        .with_context(|| format!("小浣熊授权码换取响应不是 JSON（HTTP {status}）"))?;
+    let data = unwrap_envelope(value.clone(), "授权码换取登录态")?;
+    let access = data["access_token"]
+        .as_str()
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| anyhow!("小浣熊没有返回 access_token"))?;
+    let refresh = data["refresh_token"].as_str().unwrap_or("").to_string();
+    let (sub, exp) =
+        parse_token(access).ok_or_else(|| anyhow!("小浣熊返回的 access_token 不是有效 JWT"))?;
+    let credential = Credential {
+        access_token: access.to_string(),
+        refresh_token: refresh,
+        expires_at: exp * 1000,
+        org_code: data["org_code"].as_str().unwrap_or("").to_string(),
+    };
+    // 用账号接口确认这条登录态可用，顺便验证 uid 与 token 一致。
+    let identity = account(client, &credential).await?;
+    if !identity.user.platform_user_id.is_empty() && identity.user.platform_user_id != sub {
+        return Err(anyhow!("小浣熊返回的账号与授权码不匹配"));
+    }
+    Ok(credential)
+}
+
+/// 当前时间（毫秒），遵循本文件之外的统一口径。
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// 是否有可用的 refresh token（决定能否静默续期）。
+pub fn has_renewal(credential: &Credential) -> bool {
+    !credential.refresh_token.is_empty()
+}
+
+/// RFC 3986 编码：除 ALPHA / DIGIT / `-_.~` 外全部 %XX（大写）。
+fn percent_encode(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let ch = *byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~') {
+            output.push(ch);
+        } else {
+            output.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    output
 }
 
 /// 从 JWT 里解析平台用户 id（`sub`）与过期时间（`exp`，秒）。

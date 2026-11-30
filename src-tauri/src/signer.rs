@@ -113,6 +113,23 @@ async fn sign_one(http: &reqwest::Client, account: Account) -> Result<SignResult
             result.message = "授权已过期，需要重新授权".to_string();
             return Ok(result);
         }
+        ProviderCredential::Raccoon(raccoon) => {
+            match providers::raccoon::auth::ensure_valid(http, &account.uid, &raccoon).await {
+                Ok(fresh) => {
+                    store::save_credential(
+                        provider,
+                        &account.uid,
+                        &ProviderCredential::Raccoon(fresh.clone()),
+                    )?;
+                    ProviderCredential::Raccoon(fresh)
+                }
+                Err(_) => {
+                    result.outcome = SignOutcome::AuthExpired;
+                    result.message = "小浣熊授权已过期，需要重新授权".to_string();
+                    return Ok(result);
+                }
+            }
+        }
         ProviderCredential::CodeArts(codearts) => {
             match providers::codearts::auth::ensure_valid(http, &account.uid, &codearts).await {
                 Ok(fresh) => {

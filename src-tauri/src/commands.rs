@@ -14,6 +14,7 @@ use crate::net;
 use crate::providers::{
     self, Provider, ProviderCredential,
     codearts::auth::AuthManager as CodeArtsAuth,
+    raccoon::auth::AuthManager as RaccoonAuth,
     workbuddy::auth::{self, AuthManager},
     workbuddy::model::{Credential, TravelClaim, TravelOverview, TravelStatus},
 };
@@ -90,6 +91,7 @@ pub async fn begin_add_account(
     app: AppHandle,
     manager: State<'_, AuthManager>,
     codearts: State<'_, CodeArtsAuth>,
+    raccoon: State<'_, RaccoonAuth>,
     provider: Option<String>,
     expected_uid: Option<String>,
 ) -> Result<StartAuth, CommandError> {
@@ -107,16 +109,11 @@ pub async fn begin_add_account(
                 "豆包使用 Cookie 授权，请粘贴 Cookie 添加",
             ));
         }
-        Provider::Raccoon => {
-            return Err(CommandError::new(
-                "unsupported",
-                "小浣熊使用 access token 授权，请粘贴 token 添加",
-            ));
-        }
+        Provider::Raccoon => raccoon.inner().begin().await?,
     };
-    // iOS 上 CodeArts 需要留在应用内完成回调；交给前端打开 WebView 窗口，
-    // 不能把用户丢到 Safari（本地回调端口在后台不可靠）。
-    let auto_open = !(cfg!(target_os = "ios") && provider == Provider::CodeArts);
+    // iOS 上应用内 WebView 登录完既没有导航条也没有返回手势，用户出不来；
+    // 统一交给系统浏览器（自带返回），完成后再回来点「已登录，继续」。
+    let auto_open = !cfg!(target_os = "ios");
     if !start.resumed && auto_open {
         // 自动打开失败不致命：前端仍会展示链接与「打开浏览器」按钮。
         start.opened = app
@@ -132,18 +129,25 @@ pub async fn begin_add_account(
 pub async fn poll_add_account(
     manager: State<'_, AuthManager>,
     codearts: State<'_, CodeArtsAuth>,
+    raccoon: State<'_, RaccoonAuth>,
     provider: Option<String>,
 ) -> Result<AuthProgress, CommandError> {
     match provider.as_deref() {
         Some("codearts") => Ok(codearts.inner().poll().await?),
+        Some("raccoon") => Ok(raccoon.inner().poll().await?),
         _ => Ok(auth::poll(manager.inner()).await?),
     }
 }
 
 #[tauri::command]
-pub fn cancel_add_account(manager: State<'_, AuthManager>, codearts: State<'_, CodeArtsAuth>) {
+pub fn cancel_add_account(
+    manager: State<'_, AuthManager>,
+    codearts: State<'_, CodeArtsAuth>,
+    raccoon: State<'_, RaccoonAuth>,
+) {
     manager.clear();
     codearts.cancel();
+    raccoon.cancel();
 }
 
 /// 只允许打开当前 pending 会话自己的 authUrl，避免变成任意 URL 打开器。
@@ -189,12 +193,13 @@ pub fn open_pending_auth(
     app: AppHandle,
     manager: State<'_, AuthManager>,
     codearts: State<'_, CodeArtsAuth>,
+    raccoon: State<'_, RaccoonAuth>,
     provider: Option<String>,
 ) -> Result<(), CommandError> {
-    let url = if provider.as_deref() == Some("codearts") {
-        codearts.inner().pending_url()
-    } else {
-        manager.snapshot().map(|pending| pending.auth_url)
+    let url = match provider.as_deref() {
+        Some("codearts") => codearts.inner().pending_url(),
+        Some("raccoon") => raccoon.inner().pending_url(),
+        _ => manager.snapshot().map(|pending| pending.auth_url),
     };
     let Some(url) = url else {
         return Err(not_found("没有进行中的授权会话"));
@@ -304,6 +309,23 @@ async fn load_checked_account(uid: &str) -> Result<(Account, ProviderCredential)
                     return Err(CommandError::new(
                         "auth_expired",
                         "CodeArts 授权已过期，请重新授权",
+                    ));
+                }
+            }
+        }
+        // 小浣熊的 access token 有过期时间，命中续期窗口时先换新 token。
+        ProviderCredential::Raccoon(raccoon) => {
+            let http = net::http_client()?;
+            match crate::providers::raccoon::auth::ensure_valid(&http, uid, &raccoon).await {
+                Ok(fresh) => {
+                    account.token_expires_at = Some(fresh.expires_at);
+                    store::upsert_account(account.clone())?;
+                    ProviderCredential::Raccoon(fresh)
+                }
+                Err(_) => {
+                    return Err(CommandError::new(
+                        "auth_expired",
+                        "小浣熊授权已过期，请重新授权",
                     ));
                 }
             }
@@ -847,240 +869,12 @@ pub fn is_ios() -> bool {
     cfg!(target_os = "ios")
 }
 
-/// 打开 CodeArts 授权页。
-///
-/// 桌面端用外部窗口，并在跳转到 `127.0.0.1:<port>/oauth/callback` 时截获
-/// code 交给 AuthManager（不交给本地 HTTP server，避免 App 切后台后端口失效）。
-/// iOS 上应用内 webview 既没有导航条也没有返回手势，用户登录到一半出不来，
-/// 所以改交给系统浏览器；登录完成后由前端的「已登录，继续」按钮触发轮询。
-#[tauri::command]
-pub fn open_codearts_login(
-    app: AppHandle,
-    codearts: State<'_, CodeArtsAuth>,
-    url: String,
-) -> Result<(), CommandError> {
-    let pending = codearts
-        .inner()
-        .pending_url()
-        .ok_or_else(|| CommandError::new("auth", "没有进行中的 CodeArts 登录"))?;
-    if pending != url {
-        return Err(CommandError::new("auth", "授权链接与当前会话不匹配"));
-    }
-    #[cfg(target_os = "ios")]
-    {
-        // 应用内 webview 登录完后既没有导航条也没有返回手势，用户出不来；
-        // 系统浏览器自带返回，且登录完成后由前端「已登录，继续」收尾。
-        use tauri_plugin_opener::OpenerExt;
-        app.opener()
-            .open_url(&url, None::<&str>)
-            .map_err(|err| CommandError::new("window", format!("打开浏览器失败：{err}")))?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        if let Some(window) = app.get_webview_window("codearts-login") {
-            let _ = window.close();
-        }
-        let target: tauri::Url = url
-            .parse()
-            .map_err(|err| CommandError::new("window", format!("无效的授权地址：{err}")))?;
-        let mut opened = None;
-        let mut last_error = String::new();
-        for _ in 0..6 {
-            let callback_handle = app.clone();
-            match WebviewWindowBuilder::new(
-                &app,
-                "codearts-login",
-                WebviewUrl::External(target.clone()),
-            )
-            .title("登录 CodeArts")
-            .inner_size(430.0, 740.0)
-            .min_inner_size(360.0, 600.0)
-            .on_navigation(move |url| {
-                if url.host_str() == Some("127.0.0.1") && url.path() == "/oauth/callback" {
-                    if let Some((_, code)) = url.query_pairs().find(|(key, _)| key == "code") {
-                        let manager = callback_handle.state::<CodeArtsAuth>();
-                        let _ = manager.submit_code(&code);
-                    }
-                    let closer = callback_handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                        if let Some(window) = closer.get_webview_window("codearts-login") {
-                            let _ = window.close();
-                        }
-                    });
-                    return false;
-                }
-                true
-            })
-            .build()
-            {
-                Ok(window) => {
-                    opened = Some(window);
-                    break;
-                }
-                Err(err) => {
-                    last_error = err.to_string();
-                    std::thread::sleep(std::time::Duration::from_millis(180));
-                }
-            }
-        }
-        let window = opened.ok_or_else(|| {
-            CommandError::new(
-                "window",
-                format!("打开 CodeArts 登录窗口失败：{last_error}"),
-            )
-        })?;
-        let _ = window.show();
-        let _ = window.set_focus();
-        Ok(())
-    }
-}
-
-/// 取消 CodeArts 登录：关掉可能还开着的应用内登录窗（桌面端）。
-#[tauri::command]
-pub fn close_codearts_login(
-    app: AppHandle,
-    codearts: State<'_, CodeArtsAuth>,
-) -> Result<(), CommandError> {
-    if let Some(window) = app.get_webview_window("codearts-login") {
-        let _ = window.close();
-    }
-    codearts.inner().cancel();
-    Ok(())
-}
-
 /// 关闭豆包登录窗口（取消）。
 #[tauri::command]
 pub fn close_doubao_login(app: AppHandle) -> Result<(), CommandError> {
     use std::sync::atomic::Ordering;
     DOUBAO_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window("doubao-login") {
-        let _ = window.close();
-    }
-    Ok(())
-}
-
-// ---------- 商汤小浣熊：应用内登录 + 自动读取令牌 ----------
-
-static RACCOON_LOGIN_ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn raccoon_log(message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/freeeggs-raccoon.log")
-    {
-        let _ = writeln!(file, "{message}");
-    }
-}
-
-/// 打开小浣熊登录窗口。登录成功后从该 WebView 的 localStorage 里读出
-/// IAM 下发的 access token（与客户端 `auth.json` 里的同一字段），
-/// 验证并保存账号后关闭窗口。不读取客户端数据目录、不解密任何文件。
-#[tauri::command]
-pub fn open_raccoon_login(app: AppHandle) -> Result<(), CommandError> {
-    use std::sync::atomic::Ordering;
-    let attempt = RACCOON_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst) + 1;
-    raccoon_log(&format!("open: attempt={attempt}"));
-    if let Some(window) = app.get_webview_window("raccoon-login") {
-        let _ = window.close();
-    }
-    let mut opened = None;
-    let mut last_error = String::new();
-    for _ in 0..6 {
-        let url: tauri::Url = "https://xiaohuanxiong.com/login"
-            .parse()
-            .map_err(|err| CommandError::new("window", format!("无效的小浣熊地址：{err}")))?;
-        match WebviewWindowBuilder::new(&app, "raccoon-login", WebviewUrl::External(url))
-            .title("登录商汤小浣熊")
-            .inner_size(480.0, 720.0)
-            .min_inner_size(360.0, 600.0)
-            .build()
-        {
-            Ok(window) => {
-                opened = Some(window);
-                break;
-            }
-            Err(err) => {
-                last_error = err.to_string();
-                std::thread::sleep(std::time::Duration::from_millis(180));
-            }
-        }
-    }
-    let window = opened.ok_or_else(|| {
-        CommandError::new("window", format!("打开小浣熊登录窗口失败：{last_error}"))
-    })?;
-    let app2 = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _ = window.show();
-        let _ = window.set_focus();
-        // 登录后页面会把 IAM 下发的 access token 写进 localStorage；
-        // 用一段脚本把 token 写到 document.title，Rust 侧轮询标题取回。
-        let probe = r#"(function(){
-            try {
-                var best = "";
-                for (var i = 0; i < localStorage.length; i++) {
-                    var v = localStorage.getItem(localStorage.key(i)) || "";
-                    var m = v.match(/eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+/);
-                    if (m && m[0].length > best.length) best = m[0];
-                }
-                if (best) document.title = "RACCOON_TOKEN:" + best;
-            } catch (e) {}
-        })()"#;
-        for _ in 0..200 {
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            if RACCOON_LOGIN_ATTEMPT.load(Ordering::SeqCst) != attempt {
-                return;
-            }
-            if app2.get_webview_window("raccoon-login").is_none() {
-                raccoon_log("window gone");
-                let _ = app2.emit("raccoon-login-failed", "登录窗口已关闭");
-                return;
-            }
-            let _ = window.eval(probe);
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            let title = window.title().unwrap_or_default();
-            let token = title
-                .strip_prefix("RACCOON_TOKEN:")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            raccoon_log(&format!("title_token_len={}", token.len()));
-            if token.is_empty() {
-                continue;
-            }
-            match register_raccoon_account(&token).await {
-                Ok(view) => {
-                    raccoon_log(&format!("register ok: {}", view.account.uid));
-                    if RACCOON_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
-                        let _ = app2.emit("raccoon-added", &view);
-                    }
-                }
-                Err(err) => {
-                    raccoon_log(&format!("register error: {}", err.message));
-                    if RACCOON_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
-                        let _ = app2.emit("raccoon-login-failed", err.message);
-                    }
-                }
-            }
-            let _ = window.close();
-            return;
-        }
-        if RACCOON_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
-            let _ = app2.emit("raccoon-login-failed", "登录超时，请重试");
-        }
-        let _ = window.close();
-    });
-    Ok(())
-}
-
-#[tauri::command]
-pub fn close_raccoon_login(app: AppHandle) -> Result<(), CommandError> {
-    use std::sync::atomic::Ordering;
-    RACCOON_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window("raccoon-login") {
         let _ = window.close();
     }
     Ok(())

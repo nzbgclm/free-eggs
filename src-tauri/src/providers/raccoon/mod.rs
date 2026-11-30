@@ -4,6 +4,7 @@
 //! 复用 WorkBuddy 的 `CheckinStatus` / `StatusReport` / `ClaimReport` 形状，
 //! UI 不需要新分支。
 
+pub mod auth;
 pub mod model;
 pub mod protocol;
 

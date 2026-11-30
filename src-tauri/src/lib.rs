@@ -41,6 +41,9 @@ pub fn run() {
                 providers::codearts::auth::AuthManager::new()
                     .expect("初始化 CodeArts 授权管理器失败"),
             );
+            app.manage(
+                providers::raccoon::auth::AuthManager::new().expect("初始化小浣熊授权管理器失败"),
+            );
             #[cfg(desktop)]
             {
                 setup_tray(app)?;
@@ -76,13 +79,9 @@ pub fn run() {
             commands::workbuddy_travel_claim,
             commands::add_doubao_account,
             commands::add_raccoon_account,
-            commands::open_raccoon_login,
-            commands::close_raccoon_login,
             commands::open_doubao_login,
             commands::close_doubao_login,
             commands::is_ios,
-            commands::open_codearts_login,
-            commands::close_codearts_login,
             commands::claim_all,
             commands::schedule_status,
             commands::install_schedule,
