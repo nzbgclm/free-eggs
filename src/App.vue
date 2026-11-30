@@ -577,6 +577,9 @@ body,
 #app {
   margin: 0;
   min-height: 100%;
+  /* iOS 上禁止双击缩放与橡皮筋缩放，避免界面被放大。 */
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {

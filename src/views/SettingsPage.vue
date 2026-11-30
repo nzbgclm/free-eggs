@@ -40,7 +40,7 @@ const reminderBusy = ref(false);
 const logs = ref<SignLogEntry[]>([]);
 const logsLoading = ref(false);
 const logsError = ref("");
-const subpage = ref<"logs" | "about" | null>(null);
+const subpage = ref<"logs" | "about" | "privacy" | null>(null);
 
 function openLogs() {
   subpage.value = "logs";
@@ -53,9 +53,22 @@ function openAbout() {
   emit("subpage", true);
 }
 
+function openPrivacy() {
+  subpage.value = "privacy";
+  emit("subpage", true);
+}
+
 function closeSubpage() {
   subpage.value = null;
   emit("subpage", false);
+}
+
+function backSubpage() {
+  if (subpage.value === "privacy") {
+    subpage.value = "about";
+    return;
+  }
+  closeSubpage();
 }
 
 const OUTCOME_LABELS: Record<string, string> = {
@@ -229,7 +242,7 @@ function onReminderTimeChange(event: Event) {
   <div class="settings" :class="{ embedded: props.embedded }">
     <div v-if="subpage" class="subpage">
       <header class="sub-head">
-        <button class="back" aria-label="返回" @click="closeSubpage">
+        <button class="back" aria-label="返回" @click="backSubpage">
           <svg
             viewBox="0 0 24 24"
             width="20"
@@ -244,7 +257,7 @@ function onReminderTimeChange(event: Event) {
             <path d="M15 5l-7 7 7 7" />
           </svg>
         </button>
-        <h1>{{ subpage === "logs" ? "签到日志" : "关于" }}</h1>
+        <h1>{{ subpage === "logs" ? "签到日志" : subpage === "privacy" ? "隐私政策" : "关于" }}</h1>
         <button v-if="subpage === 'logs'" class="mini" :disabled="logsLoading" @click="loadLogs">
           {{ logsLoading ? "读取中…" : "刷新" }}
         </button>
@@ -265,6 +278,19 @@ function onReminderTimeChange(event: Event) {
           </li>
         </ul>
       </template>
+      <template v-else-if="subpage === 'privacy'">
+        <div class="card policy">
+          <p>Free Eggs 是一个完全在本机运行的签到工具，不提供云端服务。</p>
+          <ul>
+            <li>不收集、不上传账号、密码或登录 Cookie。</li>
+            <li>登录凭证只保存在本机：macOS 为权限 0600 的文件，iOS 为 App 沙盒内；不会写入日志。</li>
+            <li>只调用你已授权账号对应的官方接口，用于签到、宠物旅行与积分查询。</li>
+            <li>没有遥测、广告或第三方数据上报。</li>
+            <li>删除账号会同时删除本机凭证；卸载后数据留在系统沙盒目录，可手动删除。</li>
+          </ul>
+          <p class="policy-meta">更新于 2026-11-28</p>
+        </div>
+      </template>
       <template v-else>
         <div class="card">
           <div class="row">
@@ -274,6 +300,25 @@ function onReminderTimeChange(event: Event) {
             </div>
           </div>
         </div>
+        <button class="card entry" @click="openPrivacy">
+          <div class="text">
+            <strong>隐私政策</strong>
+            <span>数据只留在本机，不采集、不上传</span>
+          </div>
+          <svg
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M9 5l7 7-7 7" />
+          </svg>
+        </button>
       </template>
     </div>
 
@@ -462,12 +507,66 @@ function onReminderTimeChange(event: Event) {
         </div>
       </template>
     </div>
+    <button class="card entry" @click="openPrivacy">
+      <div class="text">
+        <strong>隐私政策</strong>
+        <span>数据只留在本机，不采集、不上传</span>
+      </div>
+      <svg
+        viewBox="0 0 24 24"
+        width="18"
+        height="18"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M9 5l7 7-7 7" />
+      </svg>
+    </button>
     </template>
     </template>
+    <footer v-if="!subpage" class="settings-foot">Free Eggs v0.1.0 · naozi</footer>
   </div>
 </template>
 
 <style scoped>
+
+.settings-foot {
+  margin-top: auto;
+  padding: 18px 0 4px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.policy p {
+  margin: 0 0 10px;
+  line-height: 1.65;
+}
+
+.policy ul {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.policy li {
+  list-style: disc;
+}
+
+.policy-meta {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
 :global(html),
 :global(body),
 :global(#app) {
@@ -808,6 +907,7 @@ h2 {
 @media (max-width: 720px) {
   .settings.embedded {
     padding: 0 0 4px;
+    min-height: calc(100dvh - 190px);
   }
 
   .row {

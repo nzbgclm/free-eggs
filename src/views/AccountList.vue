@@ -307,6 +307,7 @@ function detailTitle(account: AccountView) {
           🎉 已全部领取成功
         </span>
         <button
+          v-if="props.accounts.length > 0"
           class="icon-btn"
           :class="{ spinning: props.refreshing }"
           :disabled="props.refreshing"
@@ -330,7 +331,7 @@ function detailTitle(account: AccountView) {
           </svg>
         </button>
         <button
-          v-if="!allCheckedIn"
+          v-if="props.accounts.length > 0 && !allCheckedIn"
           class="primary alt"
           :disabled="props.claimingAll"
           @click="emit('claim-all')"
@@ -346,7 +347,6 @@ function detailTitle(account: AccountView) {
     <div v-if="props.accounts.length === 0" class="empty">
       <div class="empty-art">◎</div>
       <h2>还没有账号</h2>
-      <p>在浏览器里登录任一家账号即可添加；App 不会读取客户端数据目录。</p>
       <div v-if="!props.hideAdd" class="add-row">
         <button class="primary" @click="emit('add')">添加账号</button>
       </div>
