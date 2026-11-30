@@ -80,6 +80,7 @@ pub fn run() {
             commands::close_raccoon_login,
             commands::open_doubao_login,
             commands::close_doubao_login,
+            commands::is_ios,
             commands::open_codearts_login,
             commands::close_codearts_login,
             commands::claim_all,

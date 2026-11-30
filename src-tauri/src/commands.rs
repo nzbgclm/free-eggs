@@ -841,9 +841,18 @@ pub fn open_doubao_login(app: AppHandle) -> Result<(), CommandError> {
     Ok(())
 }
 
-/// iOS：用应用内 WKWebView 打开华为授权页，并在跳转到
-/// `127.0.0.1:<port>/oauth/callback` 时截获 code 交给 AuthManager。
-/// 不把 code 交给本地 HTTP server，避免 App 切后台后端口失效。
+/// 前端据此决定授权流程的分支（iOS 没有可用的本地回调端口，见下）。
+#[tauri::command]
+pub fn is_ios() -> bool {
+    cfg!(target_os = "ios")
+}
+
+/// 打开 CodeArts 授权页。
+///
+/// 桌面端用外部窗口，并在跳转到 `127.0.0.1:<port>/oauth/callback` 时截获
+/// code 交给 AuthManager（不交给本地 HTTP server，避免 App 切后台后端口失效）。
+/// iOS 上应用内 webview 既没有导航条也没有返回手势，用户登录到一半出不来，
+/// 所以改交给系统浏览器；登录完成后由前端的「已登录，继续」按钮触发轮询。
 #[tauri::command]
 pub fn open_codearts_login(
     app: AppHandle,
@@ -857,64 +866,78 @@ pub fn open_codearts_login(
     if pending != url {
         return Err(CommandError::new("auth", "授权链接与当前会话不匹配"));
     }
-    if let Some(window) = app.get_webview_window("codearts-login") {
-        let _ = window.close();
+    #[cfg(target_os = "ios")]
+    {
+        // 应用内 webview 登录完后既没有导航条也没有返回手势，用户出不来；
+        // 系统浏览器自带返回，且登录完成后由前端「已登录，继续」收尾。
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(&url, None::<&str>)
+            .map_err(|err| CommandError::new("window", format!("打开浏览器失败：{err}")))?;
+        Ok(())
     }
-    let target: tauri::Url = url
-        .parse()
-        .map_err(|err| CommandError::new("window", format!("无效的授权地址：{err}")))?;
-    let mut opened = None;
-    let mut last_error = String::new();
-    for _ in 0..6 {
-        let callback_handle = app.clone();
-        match WebviewWindowBuilder::new(
-            &app,
-            "codearts-login",
-            WebviewUrl::External(target.clone()),
-        )
-        .title("登录 CodeArts")
-        .inner_size(430.0, 740.0)
-        .min_inner_size(360.0, 600.0)
-        .on_navigation(move |url| {
-            if url.host_str() == Some("127.0.0.1") && url.path() == "/oauth/callback" {
-                if let Some((_, code)) = url.query_pairs().find(|(key, _)| key == "code") {
-                    let manager = callback_handle.state::<CodeArtsAuth>();
-                    let _ = manager.submit_code(&code);
-                }
-                let closer = callback_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    if let Some(window) = closer.get_webview_window("codearts-login") {
-                        let _ = window.close();
+    #[cfg(not(target_os = "ios"))]
+    {
+        if let Some(window) = app.get_webview_window("codearts-login") {
+            let _ = window.close();
+        }
+        let target: tauri::Url = url
+            .parse()
+            .map_err(|err| CommandError::new("window", format!("无效的授权地址：{err}")))?;
+        let mut opened = None;
+        let mut last_error = String::new();
+        for _ in 0..6 {
+            let callback_handle = app.clone();
+            match WebviewWindowBuilder::new(
+                &app,
+                "codearts-login",
+                WebviewUrl::External(target.clone()),
+            )
+            .title("登录 CodeArts")
+            .inner_size(430.0, 740.0)
+            .min_inner_size(360.0, 600.0)
+            .on_navigation(move |url| {
+                if url.host_str() == Some("127.0.0.1") && url.path() == "/oauth/callback" {
+                    if let Some((_, code)) = url.query_pairs().find(|(key, _)| key == "code") {
+                        let manager = callback_handle.state::<CodeArtsAuth>();
+                        let _ = manager.submit_code(&code);
                     }
-                });
-                return false;
-            }
-            true
-        })
-        .build()
-        {
-            Ok(window) => {
-                opened = Some(window);
-                break;
-            }
-            Err(err) => {
-                last_error = err.to_string();
-                std::thread::sleep(std::time::Duration::from_millis(180));
+                    let closer = callback_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        if let Some(window) = closer.get_webview_window("codearts-login") {
+                            let _ = window.close();
+                        }
+                    });
+                    return false;
+                }
+                true
+            })
+            .build()
+            {
+                Ok(window) => {
+                    opened = Some(window);
+                    break;
+                }
+                Err(err) => {
+                    last_error = err.to_string();
+                    std::thread::sleep(std::time::Duration::from_millis(180));
+                }
             }
         }
+        let window = opened.ok_or_else(|| {
+            CommandError::new(
+                "window",
+                format!("打开 CodeArts 登录窗口失败：{last_error}"),
+            )
+        })?;
+        let _ = window.show();
+        let _ = window.set_focus();
+        Ok(())
     }
-    let window = opened.ok_or_else(|| {
-        CommandError::new(
-            "window",
-            format!("打开 CodeArts 登录窗口失败：{last_error}"),
-        )
-    })?;
-    let _ = window.show();
-    let _ = window.set_focus();
-    Ok(())
 }
 
+/// 取消 CodeArts 登录：关掉可能还开着的应用内登录窗（桌面端）。
 #[tauri::command]
 pub fn close_codearts_login(
     app: AppHandle,

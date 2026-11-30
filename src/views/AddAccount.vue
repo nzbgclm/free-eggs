@@ -35,12 +35,10 @@ const providerLabel = computed(() => {
 const isCodeArts = computed(() => provider.value === "codearts");
 const loginHint = computed(() =>
   isCodeArts.value
-    ? "会在浏览器里打开华为云登录页（手机号 + 验证码或扫码）；登录完成后浏览器会回到华为云页面，App 自动继续。"
+    ? "会在浏览器里打开华为云登录页（手机号 + 验证码或扫码）；桌面端登录完成后 App 自动继续，iPhone 上回来点「已登录，继续」即可。"
     : "在浏览器里登录你的 WorkBuddy 账号，完成后这里会自动继续。",
 );
-const openLabel = computed(() =>
-  props.ios && isCodeArts.value ? "打开登录窗口" : "打开浏览器",
-);
+const openLabel = computed(() => "打开浏览器");
 const waitingLabel = computed(() =>
   isCodeArts.value ? "等待华为云登录…" : "等待浏览器登录…",
 );
@@ -288,6 +286,29 @@ function beginPolling() {
   if (pollTimer !== undefined) window.clearInterval(pollTimer);
   void pollOnce();
   pollTimer = window.setInterval(() => void pollOnce(), 2000);
+}
+
+/** 「已登录，继续」：跳过浏览器回调这一步，立刻确认一次授权结果。 */
+const checking = ref(false);
+
+async function checkNow() {
+  if (checking.value) return;
+  checking.value = true;
+  note.value = "正在确认授权，请稍候…";
+  try {
+    // 浏览器登录完成后服务端可能稍晚才拿到 code，多试几次。
+    for (let i = 0; i < 5; i += 1) {
+      if (phase.value !== "waiting") break;
+      await pollOnce();
+      if (phase.value !== "waiting") break;
+      await new Promise((resolve) => window.setTimeout(resolve, 1200));
+    }
+    if (phase.value === "waiting") {
+      note.value = "还没收到登录结果，请确认浏览器里已经登录成功。";
+    }
+  } finally {
+    checking.value = false;
+  }
 }
 
 async function pollOnce() {
@@ -712,6 +733,13 @@ async function close() {
           </div>
         </div>
 
+        <div v-if="phase === 'waiting' && props.ios" class="notice info">
+          在浏览器里登录完成后回到这里，点下面的「已登录，继续」，不需要再点浏览器里的任何链接。
+          <button class="link" :disabled="checking" @click="checkNow">
+            {{ checking ? "正在确认…" : "已登录，继续" }}
+          </button>
+        </div>
+
         <div v-else-if="phase === 'expired'" class="notice warn">
           {{ error }}
           <button class="link" @click="restart">重新发起</button>
@@ -930,6 +958,11 @@ h2 {
 .notice.bad {
   background: rgba(229, 72, 77, 0.1);
   border: 1px solid rgba(229, 72, 77, 0.28);
+}
+
+.notice.info {
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.24);
 }
 
 .link {

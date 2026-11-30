@@ -209,6 +209,7 @@ export const api = {
     invoke<void>("cancel_add_account", { provider }),
   openPendingAuth: (provider = "workbuddy") =>
     invoke<void>("open_pending_auth", { provider }),
+  isIos: () => invoke<boolean>("is_ios"),
   openCodeArtsLogin: (url: string) =>
     invoke<void>("open_codearts_login", { url }),
   closeCodeArtsLogin: () => invoke<void>("close_codearts_login"),
