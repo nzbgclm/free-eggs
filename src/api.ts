@@ -148,6 +148,7 @@ export interface TravelDepartResult {
   location: string;
   arriveAt: number;
   rewardCredit: number;
+  claimedCredit: number;
   message: string;
 }
 

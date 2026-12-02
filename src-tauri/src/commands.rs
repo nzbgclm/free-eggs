@@ -507,6 +507,8 @@ pub struct TravelDepartResult {
     pub location: String,
     pub arrive_at: i64,
     pub reward_credit: f64,
+    /// 本次顺带领取到的旅行奖励积分（0 表示没有可领的）。
+    pub claimed_credit: f64,
     pub message: String,
 }
 
@@ -532,6 +534,7 @@ pub async fn workbuddy_travel_depart_all() -> Result<Vec<TravelDepartResult>, Co
             location: String::new(),
             arrive_at: 0,
             reward_credit: 0.0,
+            claimed_credit: 0.0,
             message: String::new(),
         };
 
@@ -559,12 +562,34 @@ pub async fn workbuddy_travel_depart_all() -> Result<Vec<TravelDepartResult>, Co
                     continue;
                 }
             };
+        // 宠物旅行归来时先领奖励，领完继续往下走，顺带把它重新派出去。
+        let mut status = status;
+        if status.state == "arrived" {
+            match providers::workbuddy::protocol::travel_claim(&http, &meta, &credential).await {
+                Ok(claim) => {
+                    result.claimed_credit = claim.credit;
+                    result.message = format!("已领取旅行奖励 +{}", claim.credit);
+                    // 领取后重新读一次状态，确认已回到 idle 再决定是否出发。
+                    match providers::workbuddy::protocol::travel_status(&http, &meta, &credential)
+                        .await
+                    {
+                        Ok(refreshed) => status = refreshed,
+                        Err(err) => {
+                            result.message = format!("已领取旅行奖励，但刷新状态失败：{err:#}");
+                            results.push(result);
+                            continue;
+                        }
+                    }
+                }
+                Err(err) => {
+                    result.message = format!("旅行已归来，领取奖励失败：{err:#}");
+                    results.push(result);
+                    continue;
+                }
+            }
+        }
         if status.state != "idle" {
-            result.message = if status.state == "arrived" {
-                "旅行已归来，先领取奖励".into()
-            } else {
-                "正在旅行中".into()
-            };
+            result.message = "正在旅行中".into();
             results.push(result);
             continue;
         }
@@ -604,6 +629,13 @@ pub async fn workbuddy_travel_depart_all() -> Result<Vec<TravelDepartResult>, Co
                     .unwrap_or_else(|| place.name.clone());
                 result.arrive_at = status.arrive_at;
                 result.reward_credit = status.reward_credit;
+                // 刚领过奖励的，把「已领 + 已派出」一起告诉用户。
+                if result.claimed_credit > 0.0 {
+                    result.message = format!(
+                        "已领取旅行奖励 +{}，已重新出发去{}",
+                        result.claimed_credit, result.location
+                    );
+                }
             }
             Err(err) => {
                 result.outcome = "failed".into();

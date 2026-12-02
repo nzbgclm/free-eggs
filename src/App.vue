@@ -167,6 +167,13 @@ async function claimAll() {
     // 顺带把今天还能出发的 WorkBuddy 宠物派出去；失败不影响签到结果。
     const departures = await departAllQuiet();
     const departed = departures.filter((result) => result.outcome === "departed");
+    const travelCredit = departures.reduce(
+      (total, result) => total + (result.claimedCredit || 0),
+      0,
+    );
+    if (travelCredit > 0) {
+      summary += `；领取旅行奖励 +${travelCredit}`;
+    }
     if (departed.length > 0) {
       summary += `；派出 ${departed.length} 只宠物`;
     }
