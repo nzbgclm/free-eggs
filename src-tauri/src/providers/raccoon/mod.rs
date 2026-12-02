@@ -38,8 +38,9 @@ fn today_daily_reward(bills: &model::BillsData) -> Option<f64> {
         .map(|item| item.points)
 }
 
-/// 「签到」= 每日登录积分发放。余额接口不返回「今天是否已领」，
-/// 改看积分流水里今天有没有「每日积分」入账。
+/// 「签到」= 每日登录积分发放。
+/// 判断依据是余额里的 `daily_points`（今天还剩多少每日积分）：服务端今天发过
+/// 流水只用来取今天的实际入账金额；取不到就用 `daily_points` 兜底。
 pub async fn status(
     client: &Client,
     _account: &Account,
@@ -50,13 +51,22 @@ pub async fn status(
         Ok(bills) => today_daily_reward(&bills),
         Err(_) => None,
     };
-    let checked_in = reward.is_some();
+    let daily_points = balance.daily_points.max(0.0);
+    let checked_in = daily_points > 0.0;
+    let today_credit = match reward {
+        Some(points) => points.round() as i64,
+        None if checked_in => daily_points.round() as i64,
+        None => 0,
+    };
     let parsed = CheckinStatus {
         active: true,
         checked_in,
         streak_days: 0,
-        daily_credit: reward.unwrap_or(protocol::DAILY_REWARD).round() as i64,
-        today_credit: reward.map_or(0, |points| points.round() as i64),
+        daily_credit: reward
+            .unwrap_or(protocol::DAILY_REWARD)
+            .max(daily_points)
+            .round() as i64,
+        today_credit,
         total_credits: balance.available_points as i64,
         start_time: String::new(),
         end_time: String::new(),
