@@ -291,7 +291,9 @@ pub fn profile_probe_script() -> String {
   function report(payload) {{
     if (done) return;
     done = true;
-    document.title = '__FREE_EGGS_PROFILE__' + payload;
+    // iOS 的 WKWebView 里 document.title 不会同步到 window.title()，改用 cookie
+    // 回传：Rust 侧本来就在轮询 window.cookies() 读登录态，这条通道在 iOS 上可靠。
+    document.cookie = '__fe_profile=' + encodeURIComponent(payload) + '; path=/; max-age=120';
   }}
   try {{
     fetch('{PROFILE_PATH}', {{

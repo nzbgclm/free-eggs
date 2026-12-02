@@ -677,18 +677,24 @@ pub async fn add_doubao_account(cookie: String) -> Result<AccountView, CommandEr
 /// 让调用方退回「豆包 <uid 后 6 位>」。
 async fn probe_doubao_nickname(window: &tauri::WebviewWindow) -> Option<String> {
     let script = providers::doubao::profile_probe_script();
-    // 先把 title 清掉，避免读到上一轮的残留。
-    let _ = window.eval("document.title = '';");
+    // 先清掉上一轮可能残留的回传 cookie。
+    let _ = window.eval("document.cookie = '__fe_profile=; path=/; max-age=0';");
     if window.eval(&script).is_err() {
         return None;
     }
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        let title = match window.title() {
-            Ok(title) => title,
+        let cookies = match window.cookies() {
+            Ok(cookies) => cookies,
             Err(_) => continue,
         };
-        if let Some(result) = providers::doubao::parse_profile_title(&title) {
+        let payload = cookies
+            .iter()
+            .find(|cookie| cookie.name() == "__fe_profile")
+            .map(|cookie| cookie.value().to_string());
+        let Some(payload) = payload else { continue };
+        let decoded = percent_decode(&payload);
+        if let Some(result) = providers::doubao::parse_profile_title(&decoded) {
             match result {
                 Ok(profile) => {
                     let nickname = profile.display_nickname();
@@ -704,6 +710,35 @@ async fn probe_doubao_nickname(window: &tauri::WebviewWindow) -> Option<String> 
     }
     doubao_log("profile timeout");
     None
+}
+
+/// 解码 JS `encodeURIComponent` 写进 cookie 的值（只处理 %XX，够用）。
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push(hi * 16 + lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 pub(crate) async fn register_doubao_account(
@@ -865,12 +900,11 @@ pub fn open_doubao_login(app: AppHandle) -> Result<(), CommandError> {
         #[cfg(not(target_os = "ios"))]
         let user_agent = providers::doubao::protocol::desktop_user_agent();
         #[cfg(desktop)]
-        let mut builder =
-            WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
-                .title("登录豆包")
-                .inner_size(460.0, 720.0)
-                .min_inner_size(360.0, 600.0)
-                .user_agent(user_agent);
+        let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+            .title("登录豆包")
+            .inner_size(460.0, 720.0)
+            .min_inner_size(360.0, 600.0)
+            .user_agent(user_agent);
         // iOS 的窗口铺满整个屏幕（不写死尺寸，不同机型屏幕不一样），
         // 手机版页面自然按屏幕宽度布局；注入安全区脚本，避免顶部按钮被状态栏压住。
         #[cfg(not(desktop))]
@@ -878,7 +912,6 @@ pub fn open_doubao_login(app: AppHandle) -> Result<(), CommandError> {
             .title("登录豆包")
             .user_agent(user_agent)
             .initialization_script(providers::doubao::protocol::SAFE_AREA_SCRIPT);
-
 
         // 桌面端用独立数据目录隔离 Cookie；iOS 不支持 data_directory，靠
         // non-persistent 数据存储 + 打开后清 Cookie 兜底。
