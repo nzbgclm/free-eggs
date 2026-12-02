@@ -7,6 +7,7 @@ pub mod schedule;
 pub mod signer;
 pub mod store;
 
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // launchd 触发：不建窗口、不初始化 WebView，跑完即退出。
@@ -81,6 +82,8 @@ pub fn run() {
             commands::add_raccoon_account,
             commands::open_doubao_login,
             commands::close_doubao_login,
+            commands::close_doubao_login_and_back,
+            commands::close_doubao_login_window,
             commands::is_ios,
             commands::claim_all,
             commands::schedule_status,

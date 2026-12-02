@@ -206,6 +206,7 @@ export const api = {
     invoke<AccountView>("add_doubao_account", { cookie }),
   openDoubaoLogin: () => invoke<void>("open_doubao_login"),
   closeDoubaoLogin: () => invoke<void>("close_doubao_login"),
+  closeDoubaoLoginAndBack: () => invoke<void>("close_doubao_login_and_back"),
   pollAddAccount: (provider = "workbuddy") =>
     invoke<AuthProgress>("poll_add_account", { provider }),
   cancelAddAccount: (provider = "workbuddy") =>

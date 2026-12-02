@@ -110,8 +110,7 @@ onMounted(() => {
     phase.value = "waiting";
     beginPolling();
   } else if (selected.value === "doubao") {
-    if (props.ios) phase.value = "cookie";
-    else void startDoubaoLogin();
+    void startDoubaoLogin();
   } else if (selected.value) {
     void begin();
   } else {
@@ -138,10 +137,6 @@ function choose(value: string) {
   selected.value = value;
   error.value = "";
   if (value === "doubao") {
-    if (props.ios) {
-      phase.value = "cookie";
-      return;
-    }
     void startDoubaoLogin();
     return;
   }
@@ -163,13 +158,15 @@ async function setupDoubaoListeners() {
       error.value = event.payload || "豆包登录未完成";
     }),
   );
+  unlisteners.push(
+    await listen<string>("doubao-login-existing", (event) => {
+      if (phase.value !== "doubao") return;
+      note.value = event.payload || "";
+    }),
+  );
 }
 
 async function startDoubaoLogin() {
-  if (props.ios) {
-    phase.value = "cookie";
-    return;
-  }
   phase.value = "doubao";
   error.value = "";
   try {
@@ -188,6 +185,18 @@ async function cancelDoubao() {
   phase.value = "choosing";
   selected.value = "";
   error.value = "";
+}
+
+/**
+ * iOS 上登录窗口铺满屏幕，用户看不到本页的按钮。点「回到 App」关掉登录窗、
+ * 切回主界面，本页的「等待豆包登录…」重新可见。
+ */
+async function backToApp() {
+  try {
+    await api.closeDoubaoLoginAndBack();
+  } catch {
+    // 切窗失败不影响后续操作。
+  }
 }
 
 async function addDoubao() {
@@ -536,7 +545,7 @@ async function close() {
       <div v-else-if="phase === 'doubao'" class="cookie">
         <p class="lead">
           已打开豆包登录窗口：在弹窗里登录后会自动读取登录态并添加账号，不需要手动复制
-          Cookie。
+          Cookie。要添加另一个豆包账号，关掉这个窗口再点「添加」即可，每次都是全新的登录态。
         </p>
         <div class="wait">
           <span class="spinner small" aria-hidden="true"></span>
@@ -546,12 +555,16 @@ async function close() {
           </div>
         </div>
         <div v-if="error" class="notice bad">{{ error }}</div>
+        <div v-if="note" class="notice info">{{ note }}</div>
         <div class="cookie-actions">
-          <button v-if="!props.ios" class="ghost" @click="phase = 'cookie'">
+          <button class="ghost" @click="phase = 'cookie'">
             改用粘贴 Cookie
           </button>
           <button class="ghost" @click="cancelDoubao">取消</button>
-          <button v-if="!props.ios" class="primary" @click="startDoubaoLogin">
+          <button v-if="props.ios" class="primary" @click="backToApp">
+            回到 App
+          </button>
+          <button class="primary" @click="startDoubaoLogin">
             重新打开登录窗口
           </button>
         </div>
@@ -559,14 +572,8 @@ async function close() {
 
       <div v-else-if="phase === 'cookie'" class="cookie">
         <p class="lead">
-          <template v-if="props.ios">
-            在电脑上登录 doubao.com，打开开发者工具 → Network → 任一 doubao.com
-            请求 → 复制请求头里的 Cookie 整段粘贴到这里。iPhone 上无法直接登录豆包网页版。
-          </template>
-          <template v-else>
-            也可以手动粘贴：在浏览器登录 doubao.com 后，复制请求头里的 Cookie；只保存在本机
-            0600 文件，不会上传。
-          </template>
+          也可以手动粘贴：在浏览器登录 doubao.com 后，复制请求头里的 Cookie；只保存在本机
+          0600 文件，不会上传。
         </p>
         <textarea
           v-model="cookieText"

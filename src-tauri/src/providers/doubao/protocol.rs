@@ -12,14 +12,58 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::model::{CheckinData, Credential, LandingData};
+use super::model::{CheckinData, Credential, LandingData, ProfileData};
 
 const ORIGIN: &str = "https://www.doubao.com";
 const LANDING_PATH: &str = "/alice/ug/campaign/landing/get";
 const CHECKIN_PATH: &str = "/alice/ug/campaign/landing/checkin";
 const QUOTA_PATH: &str = "/alice/commerce/sale/subscription/quota/summary/";
+const PROFILE_PATH: &str = "/alice/profile/self";
 
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.37.18";
+
+/// 登录窗口用的桌面浏览器 UA。
+///
+/// 必须在 WebView 里显式设置：iOS 的 WKWebView 默认用 iPhone UA，豆包会渲染成
+/// 手机版页面，而手机版登录流程下发的 Cookie 形态和接口要的桌面端不一致。
+/// 这里用不带 `SamanthaDoubao` 后缀的普通桌面 Chrome UA，让页面走网页版登录。
+pub fn desktop_user_agent() -> &'static str {
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
+}
+
+/// 登录窗口用的 iPhone Safari UA。
+///
+/// 手机版网页版登录同样会下发 `sessionid` / `multi_sids`，而且页面布局在手机屏
+/// 上完整可操作——比在窄屏里塞电脑版页面可靠得多。
+pub fn mobile_user_agent() -> &'static str {
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+}
+
+/// iOS 登录窗口注入的脚本：让页面避开刘海/状态栏与底部 Home 指示条。
+///
+/// 窗口铺满整屏时，页面顶部的「下载应用 / 登录」会被状态栏压住。这里给
+/// `body` 加上安全区内边距，并把 `body` 高度限制在可视区内，避免内容被裁掉。
+pub const SAFE_AREA_SCRIPT: &str = r#"
+(function () {
+  function apply() {
+    var style = document.createElement('style');
+    style.textContent = [
+      'html, body { box-sizing: border-box !important; }',
+      'body {',
+      '  padding-top: env(safe-area-inset-top) !important;',
+      '  padding-bottom: env(safe-area-inset-bottom) !important;',
+      '  padding-left: env(safe-area-inset-left) !important;',
+      '  padding-right: env(safe-area-inset-right) !important;',
+      '}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(style);
+  }
+  if (document.head) apply();
+  else document.addEventListener('DOMContentLoaded', apply);
+})();
+
+"#;
+
 const REFERER: &str = "chrome://doubao-chat/";
 const ACCEPT: &str = "application/json, text/plain, */*";
 
@@ -214,13 +258,77 @@ pub async fn credits(
     )
     .await?;
     let data = &value["data"];
-    let remaining = number(&data["quota_remaining_amount"]);
+    // 豆包额度接口的字段名在不同版本里出现过 `quota_remaining_amount` /
+    // `quota_balance_amount` 两种写法，这里都认；取不到时返回 None，
+    // 让列表显示「N 个账号」而不是误报「总剩余 0」。
+    let remaining = optional_number(&data["quota_remaining_amount"])
+        .or_else(|| optional_number(&data["quota_balance_amount"]))
+        .or_else(|| optional_number(&data["remaining_amount"]))
+        .unwrap_or(0.0);
     let total = data["quota_blance_usage"]
         .as_array()
+        .or_else(|| data["quota_balance_usage"].as_array())
         .and_then(|items| items.first())
         .map(|item| number(&item["total_amount"]))
         .unwrap_or(0.0);
     Ok(crate::providers::workbuddy::model::Credits { remaining, total })
+}
+
+/// 在豆包登录窗的页面里执行的 JS。
+///
+/// `POST /alice/profile/self` 需要 URL 上的 `msToken`（前端 JS 动态生成），
+/// Rust 侧只有 Cookie 造不出来（会返回 `710010202 系统错误`）。所以在页面
+/// 上下文里直接 `fetch`，让页面自己带上 msToken。结果写进 `document.title`，
+/// Rust 侧轮询 `window.title()` 读取——不碰原生视图、不挂 on_navigation，
+/// 避开之前两次崩溃。
+///
+/// 返回的 title 形如 `__FREE_EGGS_PROFILE__<json>`，json 是接口原始响应。
+pub fn profile_probe_script() -> String {
+    format!(
+        r#"
+(function () {{
+  var done = false;
+  function report(payload) {{
+    if (done) return;
+    done = true;
+    document.title = '__FREE_EGGS_PROFILE__' + payload;
+  }}
+  try {{
+    fetch('{PROFILE_PATH}', {{
+      method: 'POST',
+      credentials: 'include',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: '{{}}'
+    }}).then(function (r) {{ return r.text(); }})
+      .then(function (text) {{ report(text); }})
+      .catch(function (e) {{ report(JSON.stringify({{ error: String(e) }})); }});
+  }} catch (e) {{
+    report(JSON.stringify({{ error: String(e) }}));
+  }}
+}})();
+"#
+    )
+}
+
+/// 从页面回传的 title 里解析 `ProfileData`；不是我们的标记就返回 `None`。
+pub fn parse_profile_title(title: &str) -> Option<Result<ProfileData>> {
+    let payload = title.strip_prefix("__FREE_EGGS_PROFILE__")?;
+    let value: Value = match serde_json::from_str(payload) {
+        Ok(value) => value,
+        Err(err) => return Some(Err(anyhow!("解析豆包 profile 响应失败：{err}"))),
+    };
+    if let Some(error) = value.get("error").and_then(Value::as_str) {
+        return Some(Err(anyhow!("页面内请求豆包 profile 失败：{error}")));
+    }
+    let code = value["code"].as_i64().unwrap_or(-1);
+    if code != 0 {
+        let message = value["msg"].as_str().unwrap_or("未知错误");
+        return Some(Err(anyhow!("豆包 profile 接口返回 code={code}：{message}")));
+    }
+    Some(
+        serde_json::from_value::<ProfileData>(value["data"].clone())
+            .context("解析豆包 profile 字段失败"),
+    )
 }
 
 /// 允许直接粘贴 DevTools 的整段 `Cookie:` 头（可能带前缀与换行）。
@@ -239,10 +347,14 @@ pub fn normalize_cookie(raw: &str) -> String {
 
 /// 额度接口把数字序列化成字符串，这里两种都接受。
 fn number(value: &Value) -> f64 {
+    optional_number(value).unwrap_or(0.0)
+}
+
+/// 与 `number` 相同，但字段缺失时返回 `None`，用于区分「0」和「没这个字段」。
+fn optional_number(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-        .unwrap_or(0.0)
 }
 
 /// 用一条 Cookie 验证登录并生成凭证。
@@ -257,6 +369,23 @@ pub async fn login(client: &Client, cookie: &str) -> Result<(String, Credential)
     };
     let (_data, _raw) = landing(client, &credential).await?;
     Ok((uid_from_cookie(&cookie), credential))
+}
+
+/// 用一条 Cookie 判断它属于哪个豆包账号（只读，不签到、不建账号）。
+///
+/// `login` 会顺带请求落地页做校验；这里只需要 uid，供登录窗口轮询时判断
+/// 「当前 Cookie 是不是已经加过的那个账号」——是的话就继续等用户换号登录。
+pub fn account_uid(cookie: &str) -> Option<String> {
+    let cookie = normalize_cookie(cookie);
+    if cookie.is_empty() {
+        return None;
+    }
+    let uid = uid_from_cookie(&cookie);
+    if uid.starts_with("cookie-") {
+        None
+    } else {
+        Some(uid)
+    }
 }
 
 #[cfg(test)]

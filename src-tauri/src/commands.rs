@@ -367,11 +367,14 @@ pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
                 .ok()
                 .and_then(|(credits, _)| credits.remaining)
         }
+        // 豆包没有可靠的总积分接口；额度接口只覆盖活动赠送额度且常返回
+        // login invalid。这里只在拿到正数时才展示，避免误报「总剩余 0」。
         (Provider::Doubao, ProviderCredential::Doubao(cred)) => {
             providers::doubao::credits(&http, cred)
                 .await
                 .ok()
                 .map(|credits| credits.remaining)
+                .filter(|remaining| *remaining > 0.0)
         }
         (Provider::Raccoon, ProviderCredential::Raccoon(cred)) => {
             providers::raccoon::credits(&http, cred)
@@ -664,10 +667,49 @@ pub async fn workbuddy_travel_claim(uid: String) -> Result<TravelClaim, CommandE
 /// 用一条已登录的豆包 Cookie 验证并添加账号。
 #[tauri::command]
 pub async fn add_doubao_account(cookie: String) -> Result<AccountView, CommandError> {
-    register_doubao_account(&cookie).await
+    register_doubao_account(&cookie, None).await
 }
 
-pub(crate) async fn register_doubao_account(cookie: &str) -> Result<AccountView, CommandError> {
+/// 在登录窗页面里取昵称/豆包号。
+///
+/// 注入脚本调 `profile/self`（页面自动带 msToken），把结果写进 `document.title`，
+/// 这里轮询 `window.title()` 读取。最多等约 6 秒；取不到就返回 `None`，
+/// 让调用方退回「豆包 <uid 后 6 位>」。
+async fn probe_doubao_nickname(window: &tauri::WebviewWindow) -> Option<String> {
+    let script = providers::doubao::profile_probe_script();
+    // 先把 title 清掉，避免读到上一轮的残留。
+    let _ = window.eval("document.title = '';");
+    if window.eval(&script).is_err() {
+        return None;
+    }
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let title = match window.title() {
+            Ok(title) => title,
+            Err(_) => continue,
+        };
+        if let Some(result) = providers::doubao::parse_profile_title(&title) {
+            match result {
+                Ok(profile) => {
+                    let nickname = profile.display_nickname();
+                    doubao_log(&format!("profile ok: nickname={nickname:?}"));
+                    return nickname;
+                }
+                Err(err) => {
+                    doubao_log(&format!("profile error: {err}"));
+                    return None;
+                }
+            }
+        }
+    }
+    doubao_log("profile timeout");
+    None
+}
+
+pub(crate) async fn register_doubao_account(
+    cookie: &str,
+    nickname: Option<String>,
+) -> Result<AccountView, CommandError> {
     let http = net::http_client()?;
     let (uid, credential) = providers::doubao::login(&http, cookie).await?;
     let now = auth::now_ms();
@@ -675,6 +717,7 @@ pub(crate) async fn register_doubao_account(cookie: &str) -> Result<AccountView,
     let nickname = existing
         .as_ref()
         .map(|account| account.nickname.clone())
+        .or(nickname)
         .unwrap_or_else(|| {
             let suffix: String = uid
                 .chars()
@@ -787,28 +830,64 @@ fn doubao_log(message: &str) {
 }
 
 /// 打开豆包登录窗口；登录态出现 Cookie 后自动建账号并关闭窗口。
+///
+/// 每次打开都用一个**全新的数据目录**（`doubao-login-<attempt>`），这样上一个
+/// 豆包账号的 Cookie 不会带过来——否则再点「添加」会直接落到已登录状态，加不了
+/// 第二个账号。用完即删。
+///
+/// 窗口 label 每次带 attempt 后缀（`doubao-login-<attempt>`），避免旧窗口异步
+/// 关闭期间 label 还没释放、新窗口创建失败（"a webview with label already
+/// exists"）。
 #[tauri::command]
 pub fn open_doubao_login(app: AppHandle) -> Result<(), CommandError> {
     use std::sync::atomic::Ordering;
     // 每次点击都开新会话：旧窗口关掉、旧轮询任务凭 attempt 号自动失效，
     // 避免“重新打开”后还被上一轮的失败事件覆盖。
     let attempt = DOUBAO_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst) + 1;
-    doubao_log(&format!("open: attempt={attempt} incognito"));
-    if let Some(window) = app.get_webview_window("doubao-login") {
-        let _ = window.close();
+    doubao_log(&format!("open: attempt={attempt} fresh profile"));
+    // 关掉所有上一轮的豆包登录窗（label 带 attempt 后缀，可能不止一个残留）。
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("doubao-login") {
+            let _ = window.close();
+        }
     }
+    let label = format!("doubao-login-{attempt}");
     let mut opened = None;
     let mut last_error = String::new();
     for _ in 0..6 {
         let url: tauri::Url = "https://www.doubao.com/chat/"
             .parse()
             .map_err(|err| CommandError::new("window", format!("无效的豆包地址：{err}")))?;
-        match WebviewWindowBuilder::new(&app, "doubao-login", WebviewUrl::External(url))
+        // iOS 用手机版网页：布局在手机屏上完整可操作，登录后同样下发
+        // `sessionid` / `multi_sids`。桌面端用桌面 UA，保持原有网页版登录。
+        #[cfg(target_os = "ios")]
+        let user_agent = providers::doubao::protocol::mobile_user_agent();
+        #[cfg(not(target_os = "ios"))]
+        let user_agent = providers::doubao::protocol::desktop_user_agent();
+        #[cfg(desktop)]
+        let mut builder =
+            WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+                .title("登录豆包")
+                .inner_size(460.0, 720.0)
+                .min_inner_size(360.0, 600.0)
+                .user_agent(user_agent);
+        // iOS 的窗口铺满整个屏幕（不写死尺寸，不同机型屏幕不一样），
+        // 手机版页面自然按屏幕宽度布局；注入安全区脚本，避免顶部按钮被状态栏压住。
+        #[cfg(not(desktop))]
+        let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
             .title("登录豆包")
-            .inner_size(460.0, 720.0)
-            .min_inner_size(360.0, 600.0)
-            .build()
+            .user_agent(user_agent)
+            .initialization_script(providers::doubao::protocol::SAFE_AREA_SCRIPT);
+
+
+        // 桌面端用独立数据目录隔离 Cookie；iOS 不支持 data_directory，靠
+        // non-persistent 数据存储 + 打开后清 Cookie 兜底。
+        #[cfg(desktop)]
         {
+            let profile = doubao_profile_dir(attempt);
+            builder = builder.data_directory(profile);
+        }
+        match builder.build() {
             Ok(window) => {
                 opened = Some(window);
                 break;
@@ -825,18 +904,39 @@ pub fn open_doubao_login(app: AppHandle) -> Result<(), CommandError> {
         CommandError::new("window", format!("打开豆包登录窗口失败：{last_error}"))
     })?;
     let app2 = app.clone();
+    let profile = doubao_profile_dir(attempt);
+    let window_label = label.clone();
     tauri::async_runtime::spawn(async move {
         // 无痕模式在 macOS 上仍可能复用 WKWebView 的 Cookie 存储；
         // 先删掉豆包域的 Cookie 再刷新，保证每次都是未登录的登录页。
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        // 窗口可能已被用户关掉（或已被新一轮替换），先确认它还在。
+        if app2.get_webview_window(&window_label).is_none() {
+            return;
+        }
         let _ = window.show();
         let _ = window.set_focus();
+        // iOS 没有独立数据目录，打开后把豆包域 Cookie 清掉再刷新，
+        // 尽量让页面回到未登录态（页面已开始加载，偶尔会晚一步）。
+        #[cfg(target_os = "ios")]
+        {
+            if let Ok(cookies) = window.cookies() {
+                for cookie in cookies {
+                    let domain = cookie.domain().unwrap_or_default();
+                    if domain.contains("doubao.com") {
+                        let _ = window.delete_cookie(cookie);
+                    }
+                }
+                let _ = window.eval("location.reload()");
+            }
+        }
+        let mut warned_existing = false;
         for _ in 0..200 {
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
             if DOUBAO_LOGIN_ATTEMPT.load(Ordering::SeqCst) != attempt {
                 return;
             }
-            if app2.get_webview_window("doubao-login").is_none() {
+            if app2.get_webview_window(&window_label).is_none() {
                 doubao_log("window gone");
                 let _ = app2.emit("doubao-login-failed", "登录窗口已关闭");
                 return;
@@ -871,8 +971,31 @@ pub fn open_doubao_login(app: AppHandle) -> Result<(), CommandError> {
                 .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
                 .collect::<Vec<_>>()
                 .join("; ");
+            // iOS 上没有 data_directory，WebView 会沿用上一个账号的 Cookie。
+            // 如果当前 Cookie 属于已经添加过的账号，就别急着"完成"——继续等
+            // 用户在这个窗口里换成另一个账号登录。
+            if let Some(uid) = providers::doubao::protocol::account_uid(&header) {
+                let already = store::find_account(Provider::Doubao, &uid)
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if already {
+                    if !warned_existing {
+                        doubao_log(&format!("existing account {uid}, waiting for switch"));
+                        let _ = app2.emit(
+                            "doubao-login-existing",
+                            "当前是已添加过的豆包账号，请在窗口里退出登录后换另一个账号登录。",
+                        );
+                        warned_existing = true;
+                    }
+                    continue;
+                }
+            }
             doubao_log("register start");
-            match register_doubao_account(&header).await {
+            // 趁登录窗还在，先在页面上下文里取昵称/豆包号（profile/self 需要
+            // 前端生成的 msToken，Rust 侧拿 Cookie 直接请求会 710010202）。
+            let nickname = probe_doubao_nickname(&window).await;
+            match register_doubao_account(&header, nickname).await {
                 Ok(view) => {
                     doubao_log(&format!("register ok: {}", view.account.uid));
                     if DOUBAO_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
@@ -887,14 +1010,29 @@ pub fn open_doubao_login(app: AppHandle) -> Result<(), CommandError> {
                 }
             }
             let _ = window.close();
+            cleanup_doubao_profile(&profile);
             return;
         }
         if DOUBAO_LOGIN_ATTEMPT.load(Ordering::SeqCst) == attempt {
             let _ = app2.emit("doubao-login-failed", "登录超时，请重试");
         }
         let _ = window.close();
+        cleanup_doubao_profile(&profile);
     });
     Ok(())
+}
+
+/// 每次豆包登录用的独立 WebView 数据目录；用完删除，避免累积。
+fn doubao_profile_dir(attempt: u64) -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join("freeeggs")
+        .join(format!("doubao-login-{attempt}"))
+}
+
+fn cleanup_doubao_profile(dir: &std::path::Path) {
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// 前端据此决定授权流程的分支（iOS 没有可用的本地回调端口，见下）。
@@ -908,9 +1046,46 @@ pub fn is_ios() -> bool {
 pub fn close_doubao_login(app: AppHandle) -> Result<(), CommandError> {
     use std::sync::atomic::Ordering;
     DOUBAO_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window("doubao-login") {
-        let _ = window.close();
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("doubao-login") {
+            let _ = window.close();
+        }
     }
+    Ok(())
+}
+
+/// 关闭豆包登录窗口并回到主界面（iOS 上登录窗铺满屏幕，需要一个明确的出口）。
+#[tauri::command]
+pub fn close_doubao_login_and_back(app: AppHandle) -> Result<(), CommandError> {
+    use std::sync::atomic::Ordering;
+    DOUBAO_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst);
+    // 先关窗再切主窗口：iOS 上被盖住的窗口调用 show/set_focus 不一定生效，
+    // 关掉最上层窗口后主界面自然回到前台。
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("doubao-login") {
+            let _ = window.close();
+        }
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+    let _ = app.emit("doubao-login-failed", "已取消豆包登录");
+    Ok(())
+}
+
+/// 关闭豆包登录窗口（不切主窗口）。供登录窗内注入的「‹ 返回」按钮通过
+/// `window.close()` 无法使用时兜底调用。
+#[tauri::command]
+pub fn close_doubao_login_window(app: AppHandle) -> Result<(), CommandError> {
+    use std::sync::atomic::Ordering;
+    DOUBAO_LOGIN_ATTEMPT.fetch_add(1, Ordering::SeqCst);
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("doubao-login") {
+            let _ = window.close();
+        }
+    }
+    let _ = app.emit("doubao-login-failed", "已取消豆包登录");
     Ok(())
 }
 

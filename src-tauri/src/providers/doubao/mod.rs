@@ -117,11 +117,25 @@ pub async fn login(client: &Client, cookie: &str) -> Result<(String, Credential)
 }
 
 /// 活动赠送额度余额（用于列表展示 remaining）。
+///
+/// 豆包没有公开的「总积分」查询接口：额度接口只覆盖活动赠送额度，且实测
+/// 经常返回 `login invalid`。取不到时返回 `None`，列表显示「N 个账号」，
+/// 不再误报「总剩余 0」。
 pub async fn credits(
     client: &Client,
     credential: &Credential,
 ) -> Result<crate::providers::workbuddy::model::Credits> {
     protocol::credits(client, credential).await
+}
+
+/// 在登录窗页面里取昵称/豆包号的 JS 脚本（见 `protocol::profile_probe_script`）。
+pub fn profile_probe_script() -> String {
+    protocol::profile_probe_script()
+}
+
+/// 从页面回传的 title 解析昵称/豆包号。
+pub fn parse_profile_title(title: &str) -> Option<Result<model::ProfileData>> {
+    protocol::parse_profile_title(title)
 }
 
 /// 用一条已登录的 Cookie 验证，返回账号 id 与凭证。

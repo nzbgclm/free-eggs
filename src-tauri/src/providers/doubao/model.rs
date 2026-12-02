@@ -74,3 +74,38 @@ pub struct LandingData {
     #[serde(default)]
     pub landing_cards: Vec<LandingCard>,
 }
+
+/// `POST /alice/profile/self` 返回的 `data` 里我们关心的字段。
+///
+/// 昵称在 `profile_brief.nickname`，豆包号在 `profile_brief.user_name`。
+/// 这个接口需要 URL 上的 `msToken`（前端 JS 动态生成），所以只能在 WebView
+/// 的页面上下文里调用，Rust 侧拿 Cookie 直接请求会返回 `710010202 系统错误`。
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ProfileData {
+    #[serde(default)]
+    pub profile_brief: ProfileBrief,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ProfileBrief {
+    #[serde(default)]
+    pub nickname: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub entity_id: String,
+}
+
+impl ProfileData {
+    /// 组合成列表里显示的昵称：`昵称(豆包号)`；缺昵称时退回豆包号。
+    pub fn display_nickname(&self) -> Option<String> {
+        let nickname = self.profile_brief.nickname.trim();
+        let user_name = self.profile_brief.user_name.trim();
+        match (nickname.is_empty(), user_name.is_empty()) {
+            (false, false) => Some(format!("{nickname}({user_name})")),
+            (false, true) => Some(nickname.to_string()),
+            (true, false) => Some(user_name.to_string()),
+            (true, true) => None,
+        }
+    }
+}
