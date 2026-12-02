@@ -45,6 +45,7 @@ const claiming = reactive(new Set<string>());
 
 const refreshing = ref(false);
 const claimingAll = ref(false);
+const travelingAll = ref(false);
 let toastTimer: number | undefined;
 let unlistenSignAll: (() => void) | undefined;
 /// 窗口重新获得焦点时，距上次刷新不足这个间隔就跳过，避免频繁切窗口反复打接口。
@@ -143,6 +144,29 @@ async function departAllQuiet(): Promise<TravelDepartResult[]> {
     return await api.workbuddyTravelDepartAll();
   } catch {
     return [];
+  }
+}
+
+/// WorkBuddy 卡片上的「一键派出」：不做签到，只把能出发的宠物派出去
+/// （归来的先领奖励）。汇总文案与一键签到里的旅行部分一致。
+async function travelAll() {
+  if (travelingAll.value) return;
+  travelingAll.value = true;
+  try {
+    const departures = await api.workbuddyTravelDepartAll();
+    const departed = departures.filter((result) => result.outcome === "departed");
+    const travelCredit = departures.reduce(
+      (total, result) => total + (result.claimedCredit || 0),
+      0,
+    );
+    const parts: string[] = [];
+    if (travelCredit > 0) parts.push(`领取旅行奖励 +${travelCredit}`);
+    if (departed.length > 0) parts.push(`派出 ${departed.length} 只宠物`);
+    flash(parts.length > 0 ? parts.join("；") : "没有可派出的宠物");
+  } catch (err) {
+    error.value = errorMessage(err);
+  } finally {
+    travelingAll.value = false;
   }
 }
 
@@ -393,6 +417,8 @@ async function saveNote(uid: string, note: string | null) {
         :refreshing="refreshing"
         :claiming-all="claimingAll"
         @claim-all="claimAll"
+        :traveling-all="travelingAll"
+        @travel-all="travelAll"
         @reauth="reauth"
         @toggle="toggle"
         @remove="remove"

@@ -17,12 +17,14 @@ const props = defineProps<{
   claiming: Set<string>;
   refreshing?: boolean;
   claimingAll?: boolean;
+  travelingAll?: boolean;
   hideAdd?: boolean;
 }>();
 const emit = defineEmits<{
   (e: "add"): void;
   (e: "refresh"): void;
   (e: "claim-all"): void;
+  (e: "travel-all"): void;
   (e: "reauth", uid: string): void;
   (e: "travel", account: AccountView): void;
   (e: "toggle", account: AccountView): void;
@@ -377,6 +379,16 @@ function detailTitle(account: AccountView) {
             <strong class="provider-name">{{ providerName(group.provider) }}</strong>
             <span class="provider-sub">{{ providerSub(group) }}</span>
           </span>
+          <button
+            v-if="group.provider === 'workbuddy'"
+            class="travel-all-btn"
+            type="button"
+            :disabled="props.travelingAll"
+            title="一键派出所有可出发的宠物；已归来的会先领取奖励再派出"
+            @click.stop="emit('travel-all')"
+          >
+            {{ props.travelingAll ? "派出中…" : "一键派出" }}
+          </button>
           <span class="provider-summary">{{ providerSummary(group) }}</span>
           <svg
             v-if="group.accounts.length > 0"
@@ -714,6 +726,35 @@ function detailTitle(account: AccountView) {
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.travel-all-btn {
+  flex: none;
+  margin-left: auto;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.travel-all-btn + .provider-summary {
+  margin-left: 8px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .travel-all-btn:hover:not(:disabled) {
+    background: var(--hover);
+  }
+}
+
+.travel-all-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .chevron {
