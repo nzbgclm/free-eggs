@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import type { AccountView, CheckinState } from "../api";
+import { computed, onMounted, ref } from "vue";
+import { api, type AccountView, type CheckinState, type CreditDetail } from "../api";
 import workbuddyIcon from "../assets/workbuddy.png";
 import codeartsIcon from "../assets/codearts.png";
 import doubaoIcon from "../assets/doubao.png";
@@ -9,6 +9,11 @@ import raccoonIcon from "../assets/raccoon.png";
 const props = defineProps<{
   accounts: AccountView[];
   statuses: Record<string, CheckinState>;
+}>();
+
+const emit = defineEmits<{
+  // 点击某个供应商卡片，进入该供应商的积分明细二级页。
+  (e: "open-provider", provider: string): void;
 }>();
 
 const PROVIDER_ORDER = ["workbuddy", "codearts", "doubao", "raccoon"];
@@ -39,6 +44,19 @@ function formatCredits(value: number) {
     ? String(rounded)
     : rounded.toFixed(2).replace(/0$/, "");
 }
+
+// 积分明细（余额 + 到期）单独拉取，用于在供应商卡片上展示最近一笔到期。
+const creditDetails = ref<CreditDetail[]>([]);
+
+async function loadCredits() {
+  try {
+    creditDetails.value = await api.creditsOverview();
+  } catch {
+    // 明细是增强信息，失败不影响签到/余额概览。
+  }
+}
+
+onMounted(loadCredits);
 
 const enabled = computed(() => props.accounts.filter((account) => account.enabled));
 
@@ -78,6 +96,29 @@ const remainingTotal = computed(() => {
   return sum;
 });
 
+/// 某供应商下所有账号里最近一笔未到期记录。
+function nearestExpiry(
+  provider: string,
+): { expireAt: number; amount: number | null } | null {
+  const now = Date.now();
+  let best: { expireAt: number; amount: number | null } | null = null;
+  for (const detail of creditDetails.value) {
+    if (detail.provider !== provider) continue;
+    for (const entry of detail.expiring) {
+      if (entry.expireAt <= now) continue;
+      if (!best || entry.expireAt < best.expireAt) {
+        best = { expireAt: entry.expireAt, amount: entry.amount ?? null };
+      }
+    }
+  }
+  return best;
+}
+
+function formatShortDate(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
 const providers = computed(() =>
   PROVIDER_ORDER.map((provider) => {
     const list = props.accounts.filter((account) => account.provider === provider);
@@ -103,6 +144,7 @@ const providers = computed(() =>
       }).length,
       remaining,
       earned,
+      nearest: nearestExpiry(provider),
     };
   }).filter((provider) => provider.count > 0),
 );
@@ -134,17 +176,43 @@ const providers = computed(() =>
 
     <h2>按供应商</h2>
     <div class="providers">
-      <article v-for="provider in providers" :key="provider.provider" class="provider">
+      <button
+        v-for="provider in providers"
+        :key="provider.provider"
+        class="provider"
+        type="button"
+        @click="emit('open-provider', provider.provider)"
+      >
         <img :src="provider.icon" :alt="provider.name" />
         <div class="provider-main">
           <strong>{{ provider.name }}</strong>
-          <span>{{ provider.checked }}/{{ provider.count }} 已签到 · 今日 +{{ provider.earned }}</span>
+          <span v-if="provider.nearest" class="provider-expiry">
+            最近到期 {{ formatShortDate(provider.nearest.expireAt) }}
+            <template v-if="provider.nearest.amount != null">
+              · {{ formatCredits(provider.nearest.amount) }} 积分
+            </template>
+          </span>
+          <span v-else class="provider-expiry muted">暂无到期信息</span>
         </div>
         <div class="provider-credit">
           <strong>{{ formatCredits(provider.remaining) }}</strong>
           <span>剩余</span>
         </div>
-      </article>
+        <svg
+          class="chevron"
+          viewBox="0 0 24 24"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polyline points="9 18 15 12 9 6" />
+        </svg>
+      </button>
     </div>
   </section>
 </template>
@@ -228,6 +296,22 @@ h2 {
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--panel);
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.provider:active {
+  background: var(--soft);
+}
+
+.chevron {
+  flex: none;
+  color: var(--muted);
+  opacity: 0.6;
 }
 
 .provider img {
@@ -252,6 +336,15 @@ h2 {
 
 .provider-main span {
   font-size: 11.5px;
+  color: var(--muted);
+}
+
+.provider-expiry {
+  font-size: 11px;
+  color: #9a6a16;
+}
+
+.provider-expiry.muted {
   color: var(--muted);
 }
 

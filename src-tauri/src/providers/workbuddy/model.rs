@@ -143,6 +143,17 @@ pub struct Credits {
     pub total: f64,
 }
 
+/// 一个免费资源包的到期信息（get-user-resource-free-packages）。
+#[derive(Debug, Clone, Default)]
+pub struct PackageExpiry {
+    /// 来源描述（grantReason，如「Buddy 加油站签到」/「邀请好友奖励」）。
+    pub title: String,
+    /// 到期时间（毫秒）；来自 CycleEndTime（本地时间字符串）。
+    pub expire_at: i64,
+    /// 到这笔到期时失效的积分（CycleCapacityRemain）。
+    pub amount: f64,
+}
+
 // ---------- 宠物派出旅行（growth buddy travel） ----------
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

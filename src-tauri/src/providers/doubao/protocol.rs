@@ -12,7 +12,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::model::{CheckinData, Credential, LandingData, ProfileData};
+use super::model::{CheckinData, Credential, LandingData, ProfileData, QuotaExpiry};
 
 const ORIGIN: &str = "https://www.doubao.com";
 const LANDING_PATH: &str = "/alice/ug/campaign/landing/get";
@@ -249,6 +249,18 @@ pub async fn credits(
     client: &Client,
     credential: &Credential,
 ) -> Result<crate::providers::workbuddy::model::Credits> {
+    let (credits, _) = credits_detail(client, credential).await?;
+    Ok(credits)
+}
+
+/// 查询额度余额 + 到期明细（积分明细页用）。
+pub async fn credits_detail(
+    client: &Client,
+    credential: &Credential,
+) -> Result<(
+    crate::providers::workbuddy::model::Credits,
+    Vec<QuotaExpiry>,
+)> {
     let value = post_json(
         client,
         &credential.cookie,
@@ -271,7 +283,50 @@ pub async fn credits(
         .and_then(|items| items.first())
         .map(|item| number(&item["total_amount"]))
         .unwrap_or(0.0);
-    Ok(crate::providers::workbuddy::model::Credits { remaining, total })
+    // 到期明细在 incentive_quota_section.window_limit_groups 里：每组一个
+    // `feature_group_name`，其 `window_limits[].end_time`（毫秒）是这批额度
+    // 的到期时间。其他供应商的接口都没有到期字段，明细页只豆包有数据。
+    let mut expiring: Vec<QuotaExpiry> = data["incentive_quota_section"]["window_limit_groups"]
+        .as_array()
+        .map(|groups| {
+            groups
+                .iter()
+                .flat_map(|group| {
+                    let title = group["feature_group_name"]
+                        .as_str()
+                        .unwrap_or("赠送额度")
+                        .to_string();
+                    group["window_limits"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|window| {
+                            let expire_at = window["end_time"].as_i64()?;
+                            if expire_at <= 0 {
+                                return None;
+                            }
+                            // 每个 window 自带 total_amount / used_amount，
+                            // 两者之差就是到期时会失效的额度。
+                            let amount = optional_number(&window["total_amount"]).map(|total| {
+                                (total - optional_number(&window["used_amount"]).unwrap_or(0.0))
+                                    .max(0.0)
+                            });
+                            Some(QuotaExpiry {
+                                title: title.clone(),
+                                expire_at,
+                                amount,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    expiring.sort_by_key(|entry| entry.expire_at);
+    Ok((
+        crate::providers::workbuddy::model::Credits { remaining, total },
+        expiring,
+    ))
 }
 
 /// 在豆包登录窗的页面里执行的 JS。

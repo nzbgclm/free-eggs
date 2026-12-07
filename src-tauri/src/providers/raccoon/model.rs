@@ -79,6 +79,9 @@ pub struct BillItem {
     pub points: f64,
     #[serde(default)]
     pub created_at: String,
+    /// ISO 8601 带时区，如 `2026-12-08T23:59:59+08:00`；仅收入流水（type=income）有。
+    #[serde(default)]
+    pub expire_at: String,
 }
 
 /// `GET /api/iam/v1/account` 的 data.user。

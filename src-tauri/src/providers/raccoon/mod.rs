@@ -139,6 +139,15 @@ pub async fn credits(client: &Client, credential: &Credential) -> Result<Credits
     })
 }
 
+/// 收入流水里的到期明细（积分明细页用）。
+pub async fn income_bills(
+    client: &Client,
+    credential: &Credential,
+) -> Result<Vec<model::BillItem>> {
+    let data = protocol::income_bills(client, credential).await?;
+    Ok(data.items)
+}
+
 /// 用一条 access token 验证并生成凭证。
 pub async fn login(client: &Client, access_token: &str) -> Result<(String, Credential)> {
     protocol::login(client, access_token).await

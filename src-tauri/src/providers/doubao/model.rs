@@ -75,6 +75,21 @@ pub struct LandingData {
     pub landing_cards: Vec<LandingCard>,
 }
 
+/// 豆包额度的到期明细（积分明细页用）。
+///
+/// 来自 `quota/summary` 的 `incentive_quota_section.window_limit_groups`：
+/// 每组有 `feature_group_name`（如「活动赠送额度」）和 `window_limits`，
+/// 每个 window 的 `end_time`（毫秒）是这批额度的到期时间。
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct QuotaExpiry {
+    /// 分组名，如「活动赠送额度」。
+    pub title: String,
+    /// Unix 毫秒。
+    pub expire_at: i64,
+    /// 这个窗口里尚未用掉的额度（total_amount - used_amount）；字段缺失时为 None。
+    pub amount: Option<f64>,
+}
+
 /// `POST /alice/profile/self` 返回的 `data` 里我们关心的字段。
 ///
 /// 昵称在 `profile_brief.nickname`，豆包号在 `profile_brief.user_name`。

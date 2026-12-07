@@ -163,6 +163,13 @@ async fn run() -> Result<()> {
                 .ok_or_else(|| anyhow!("用法: probe raccoon-claim <uid>"))?;
             cmd_raccoon_claim(uid).await
         }
+        Some("wb-expiry") => {
+            let uid = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or_else(|| anyhow!("用法: probe wb-expiry <uid>"))?;
+            cmd_wb_expiry(uid).await
+        }
         Some("doubao-claim") => {
             let uid = args
                 .get(1)
@@ -874,6 +881,33 @@ fn load_raccoon_credential(uid: &str) -> Result<raccoon::model::Credential> {
         ProviderCredential::Raccoon(credential) => Ok(credential),
         _ => bail!("本地凭证类型不是小浣熊"),
     }
+}
+
+async fn cmd_wb_expiry(uid: &str) -> Result<()> {
+    let account = store::find_account(Provider::WorkBuddy, uid)?
+        .ok_or_else(|| anyhow!("本地没有 workbuddy uid={uid} 的账号"))?;
+    let http = net::http_client()?;
+    let credential = match store::load_credential(Provider::WorkBuddy, uid)? {
+        ProviderCredential::WorkBuddy(c) => c,
+        _ => bail!("本地凭证类型不是 WorkBuddy"),
+    };
+    let credits = providers::workbuddy::protocol::credits(&http, &account.to_meta(), &credential)
+        .await
+        .context("查询 WorkBuddy 余额失败")?;
+    println!("余额 remaining={} total={}", credits.remaining, credits.total);
+    let expiries =
+        providers::workbuddy::package_expiries(&http, &account.to_meta(), &credential).await?;
+    println!("到期条目 {} 个:", expiries.len());
+    for e in &expiries {
+        use chrono::TimeZone;
+        let dt = chrono::Local
+            .timestamp_millis_opt(e.expire_at)
+            .single()
+            .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| e.expire_at.to_string());
+        println!("  {} → {}", e.title, dt);
+    }
+    Ok(())
 }
 
 fn load_doubao_credential(uid: &str) -> Result<doubao::model::Credential> {

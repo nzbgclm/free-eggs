@@ -14,9 +14,9 @@ use crate::model::Account;
 
 pub use crate::net::http_client;
 pub use protocol::{
-    begin_auth, claim, claim_legacy, domain_from_auth_url, fetch_profile, poll_auth, redact,
-    status, status_legacy, travel_buddy, travel_claim, travel_config, travel_depart,
-    travel_records, travel_status,
+    begin_auth, claim, claim_legacy, domain_from_auth_url, fetch_profile, package_expiries,
+    poll_auth, redact, status, status_legacy, travel_buddy, travel_claim, travel_config,
+    travel_depart, travel_records, travel_status,
 };
 
 impl Account {

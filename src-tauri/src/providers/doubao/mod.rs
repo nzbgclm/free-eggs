@@ -128,6 +128,17 @@ pub async fn credits(
     protocol::credits(client, credential).await
 }
 
+/// 额度余额 + 到期明细（积分明细页用）。
+pub async fn credits_detail(
+    client: &Client,
+    credential: &Credential,
+) -> Result<(
+    crate::providers::workbuddy::model::Credits,
+    Vec<model::QuotaExpiry>,
+)> {
+    protocol::credits_detail(client, credential).await
+}
+
 /// 在登录窗页面里取昵称/豆包号的 JS 脚本（见 `protocol::profile_probe_script`）。
 pub fn profile_probe_script() -> String {
     protocol::profile_probe_script()

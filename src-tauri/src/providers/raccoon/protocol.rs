@@ -122,6 +122,25 @@ pub async fn bills(client: &Client, credential: &Credential) -> Result<BillsData
     serde_json::from_value::<BillsData>(data).context("解析小浣熊流水响应失败")
 }
 
+/// 收入流水（`type=income`），每条带 `expire_at`——积分明细页的到期数据来源。
+pub async fn income_bills(client: &Client, credential: &Credential) -> Result<BillsData> {
+    let response = auth_headers(
+        client.get(format!(
+            "{ORIGIN}{BILLS_PATH}?paging.limit=20&type=income"
+        )),
+        credential,
+    )
+    .send()
+    .await
+    .context("请求小浣熊收入流水失败")?;
+    let status = response.status();
+    let text = response.text().await.context("读取小浣熊收入流水响应失败")?;
+    let value: Value = serde_json::from_str(&text)
+        .with_context(|| format!("小浣熊收入流水响应不是 JSON（HTTP {status}）"))?;
+    let data = unwrap_envelope(value, "收入流水查询")?;
+    serde_json::from_value::<BillsData>(data).context("解析小浣熊收入流水响应失败")
+}
+
 /// 当前登录账号信息。
 pub async fn account(client: &Client, credential: &Credential) -> Result<IamAccountData> {
     let response = auth_headers(client.get(format!("{ORIGIN}{ACCOUNT_PATH}")), credential)

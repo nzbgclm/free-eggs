@@ -399,6 +399,139 @@ pub async fn checkin_status(uid: String) -> Result<CheckinView, CommandError> {
     })
 }
 
+// ---------- 积分明细 ----------
+
+/// 一笔即将到期的额度/积分。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditExpiryView {
+    /// 分组名，如「活动赠送额度」。
+    pub title: String,
+    /// Unix 毫秒。
+    pub expire_at: i64,
+    /// 到期会失效的积分；供应商没给数量时为 None。
+    pub amount: Option<f64>,
+}
+
+/// 一个账号的积分明细：剩余 + 到期列表。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditDetailView {
+    pub provider: Provider,
+    pub uid: String,
+    pub nickname: String,
+    /// 接口拿不到余额时为 None（显示「—」而不是误报 0）。
+    pub remaining: Option<f64>,
+    /// 到期明细；目前只有豆包接口返回，其他家为空。
+    pub expiring: Vec<CreditExpiryView>,
+    /// 查询失败的说明；成功为 None。
+    pub error: Option<String>,
+}
+
+/// 积分明细页：逐启用账号查余额与到期日。
+///
+/// 某个账号查询失败不影响其他账号——失败的那条带 `error` 字段返回，
+/// 前端显示「查询失败」而不是整页空白。
+#[tauri::command]
+pub async fn credits_overview() -> Result<Vec<CreditDetailView>, CommandError> {
+    let accounts = store::load_accounts()?;
+    let http = net::http_client()?;
+    let mut details = Vec::new();
+    for account in accounts.into_iter().filter(|account| account.enabled) {
+        let credential = match store::load_credential(account.provider, &account.uid) {
+            Ok(credential) => credential,
+            Err(_) => {
+                details.push(CreditDetailView {
+                    provider: account.provider,
+                    uid: account.uid.clone(),
+                    nickname: account.nickname.clone(),
+                    remaining: None,
+                    expiring: Vec::new(),
+                    error: Some("本地没有凭证".to_string()),
+                });
+                continue;
+            }
+        };
+        let result: Result<(Option<f64>, Vec<CreditExpiryView>), String> = async {
+            match (&account.provider, &credential) {
+                (Provider::WorkBuddy, ProviderCredential::WorkBuddy(cred)) => {
+                    let credits =
+                        providers::workbuddy::protocol::credits(&http, &account.to_meta(), cred)
+                            .await?;
+                    // 到期信息是 best-effort：失败不影响余额展示。
+                    let expiring = providers::workbuddy::package_expiries(
+                        &http,
+                        &account.to_meta(),
+                        cred,
+                    )
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|entry| CreditExpiryView {
+                        title: entry.title,
+                        expire_at: entry.expire_at,
+                        amount: Some(entry.amount),
+                    })
+                    .collect();
+                    Ok((Some(credits.remaining), expiring))
+                }
+                (Provider::CodeArts, ProviderCredential::CodeArts(cred)) => {
+                    let (credits, _) = providers::codearts::protocol::credits(&http, cred).await?;
+                    Ok((credits.remaining, Vec::new()))
+                }
+                (Provider::Doubao, ProviderCredential::Doubao(cred)) => {
+                    let (credits, expiring) =
+                        providers::doubao::credits_detail(&http, cred).await?;
+                    let expiring = expiring
+                        .into_iter()
+                        .map(|entry| CreditExpiryView {
+                            title: entry.title,
+                            expire_at: entry.expire_at,
+                            amount: entry.amount,
+                        })
+                        .collect();
+                    Ok((Some(credits.remaining).filter(|r| *r > 0.0), expiring))
+                }
+                (Provider::Raccoon, ProviderCredential::Raccoon(cred)) => {
+                    let credits = providers::raccoon::credits(&http, cred).await?;
+                    let items = providers::raccoon::income_bills(&http, cred).await?;
+                    // expire_at 是 ISO 8601 带时区字符串，转成毫秒；解析失败就跳过。
+                    let expiring = items
+                        .iter()
+                        .filter(|item| !item.expire_at.is_empty())
+                        .filter_map(|item| {
+                            chrono::DateTime::parse_from_rfc3339(&item.expire_at)
+                                .ok()
+                                .map(|t| CreditExpiryView {
+                                    title: item.event_name.clone(),
+                                    expire_at: t.timestamp_millis(),
+                                    amount: Some(item.points as f64),
+                                })
+                        })
+                        .collect();
+                    Ok((Some(credits.remaining), expiring))
+                }
+                _ => Ok((None, Vec::new())),
+            }
+        }
+        .await
+        .map_err(|err: anyhow::Error| format!("{err:#}"));
+        let (remaining, expiring, error) = match result {
+            Ok((remaining, expiring)) => (remaining, expiring, None),
+            Err(message) => (None, Vec::new(), Some(message)),
+        };
+        details.push(CreditDetailView {
+            provider: account.provider,
+            uid: account.uid.clone(),
+            nickname: account.nickname.clone(),
+            remaining,
+            expiring,
+            error,
+        });
+    }
+    Ok(details)
+}
+
 #[tauri::command]
 pub async fn claim_checkin(uid: String) -> Result<ClaimResult, CommandError> {
     let (account, credential) = load_checked_account(&uid).await?;

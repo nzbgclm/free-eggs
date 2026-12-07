@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use super::model::{
     AccountMeta, Attempt, AuthGrant, AuthPoll, AuthSession, CheckinStatus, ClaimReport, Credential,
-    Credits, Profile, StatusReport, TravelBuddy, TravelClaim, TravelConfig, TravelRecords,
-    TravelStatus,
+    Credits, PackageExpiry, Profile, StatusReport, TravelBuddy, TravelClaim, TravelConfig,
+    TravelRecords, TravelStatus,
 };
 
 // ---------- 端点（仅此文件） ----------
@@ -47,6 +47,16 @@ const SUMMARY_ENDPOINTS: &[(&str, &str)] = &[
     (
         "no-v2/resource-summary",
         "/billing/meter/get-user-resource-summary",
+    ),
+];
+const FREE_PACKAGES_ENDPOINTS: &[(&str, &str)] = &[
+    (
+        "v2/free-packages",
+        "/v2/billing/meter/get-user-resource-free-packages",
+    ),
+    (
+        "no-v2/free-packages",
+        "/billing/meter/get-user-resource-free-packages",
     ),
 ];
 const ENTERPRISE_USAGE_ENDPOINTS: &[(&str, &str)] = &[
@@ -437,6 +447,161 @@ fn capacity(value: &Value, key: &str) -> f64 {
                 .or_else(|| item.as_str().and_then(|text| text.parse().ok()))
         })
         .unwrap_or(0.0)
+}
+
+/// 各免费资源包的到期信息（积分明细页用）。
+///
+/// 两步：先调 summary 拿本账号的 `PackageCode` 列表，再调
+/// `get-user-resource-free-packages` 查每个包的 `CycleEndTime`。
+/// 只保留还有剩余（`CycleCapacityRemain > 0`）且未过期（`ExpiredTime` 为空）的包。
+/// 该接口前置 WAF 会校验浏览器头，故这里额外带 Origin/Referer/UA/X-Requested-With。
+pub async fn package_expiries(
+    client: &Client,
+    meta: &AccountMeta,
+    cred: &Credential,
+) -> Result<Vec<PackageExpiry>> {
+    let domains = domains_for(meta);
+    let mut last_error = None;
+    for domain in &domains {
+        // 1) 拿 PackageCode 列表（summary 接口的 Packages[].PackageCode）。
+        let mut codes: Vec<String> = Vec::new();
+        for &(_, path) in SUMMARY_ENDPOINTS {
+            let url = format!("https://{domain}{path}");
+            let resp = business_headers(client.post(&url), &meta.uid, domain)
+                .bearer_auth(&cred.access_token)
+                .json(&json!({}))
+                .send()
+                .await
+                .with_context(|| format!("POST {url} 失败"))?;
+            let http = resp.status().as_u16();
+            let body = read_json(resp).await?;
+            if http != 200 || !business_ok(&body) {
+                continue;
+            }
+            if let Some(packages) = body
+                .get("data")
+                .and_then(|data| data.get("Packages"))
+                .and_then(Value::as_array)
+            {
+                for package in packages {
+                    if let Some(code) = package.get("PackageCode").and_then(Value::as_str) {
+                        if !code.is_empty() && !codes.iter().any(|c| c == code) {
+                            codes.push(code.to_string());
+                        }
+                    }
+                }
+            }
+            if !codes.is_empty() {
+                break;
+            }
+        }
+        if codes.is_empty() {
+            continue;
+        }
+
+        // 2) 查每个包的到期时间。
+        for &(_, path) in FREE_PACKAGES_ENDPOINTS {
+            let url = format!("https://{domain}{path}");
+            let resp = business_headers(client.post(&url), &meta.uid, domain)
+                .bearer_auth(&cred.access_token)
+                .header("Origin", format!("https://{domain}"))
+                .header("Referer", format!("https://{domain}/"))
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+                     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+                )
+                .header("X-Requested-With", "XMLHttpRequest")
+                .json(&json!({
+                    "PackageCodes": codes,
+                    "PageNumber": 1,
+                    "PageSize": 100,
+                }))
+                .send()
+                .await
+                .with_context(|| format!("POST {url} 失败"))?;
+            let http = resp.status().as_u16();
+            let body = read_json(resp).await?;
+            if http != 200 || !business_ok(&body) {
+                last_error = Some(anyhow!("{url} 返回 HTTP {http}"));
+                continue;
+            }
+            let accounts = body
+                .get("data")
+                .and_then(|data| data.get("Accounts"))
+                .and_then(Value::as_array);
+            let Some(accounts) = accounts else {
+                continue;
+            };
+            let mut out = Vec::new();
+            for account in accounts {
+                let remain = capacity(account, "CycleCapacityRemain");
+                let expired = account
+                    .get("ExpiredTime")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                if remain <= 0.0 || expired {
+                    continue;
+                }
+                let end = account
+                    .get("CycleEndTime")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let Some(expire_at) = parse_local_millis(end) else {
+                    continue;
+                };
+                // 标题优先用 grantReason（更可读），退回 PackageName。
+                let reason = account
+                    .get("AccountAttributes")
+                    .and_then(Value::as_array)
+                    .and_then(|attrs| {
+                        attrs.iter().find_map(|attr| {
+                            let key = attr.get("Key").and_then(Value::as_str)?;
+                            if key == "grantReason" {
+                                attr.get("Value").and_then(Value::as_str)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        account
+                            .get("PackageName")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| "免费资源包".to_string());
+                out.push(PackageExpiry {
+                    title: reason,
+                    expire_at,
+                    amount: remain,
+                });
+            }
+            out.sort_by_key(|item| item.expire_at);
+            return Ok(out);
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("未能查询到 WorkBuddy 资源包到期信息")))
+}
+
+/// 解析 `"2026-12-09 15:49:24"`（本地时间，无时区）为毫秒时间戳。
+fn parse_local_millis(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let naive = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").ok()?;
+    // 按本机本地时区解释。
+    use chrono::TimeZone;
+    let local = chrono::Local
+        .from_local_datetime(&naive)
+        .single()
+        .or_else(|| chrono::Local.from_local_datetime(&naive).earliest())?;
+    Some(local.timestamp_millis())
 }
 
 fn number(value: &Value, key: &str) -> Option<f64> {

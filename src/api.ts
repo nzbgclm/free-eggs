@@ -189,6 +189,22 @@ export type CheckinState =
   | { state: "auth"; message: string }
   | { state: "error"; message: string };
 
+export interface CreditExpiry {
+  title: string;
+  expireAt: number;
+  /** 到期会失效的积分；供应商没给数量时为空。 */
+  amount?: number | null;
+}
+
+export interface CreditDetail {
+  provider: string;
+  uid: string;
+  nickname: string;
+  remaining?: number | null;
+  expiring: CreditExpiry[];
+  error?: string | null;
+}
+
 export const api = {
   listAccounts: () => invoke<AccountView[]>("list_accounts"),
   pendingAuth: () => invoke<StartAuth | null>("pending_auth"),
@@ -230,6 +246,7 @@ export const api = {
   workbuddyTravelDepartAll: () =>
     invoke<TravelDepartResult[]>("workbuddy_travel_depart_all"),
   claimAll: () => invoke<SignLogEntry[]>("claim_all"),
+  creditsOverview: () => invoke<CreditDetail[]>("credits_overview"),
   scheduleStatus: () => invoke<ScheduleStatus>("schedule_status"),
   installSchedule: () => invoke<ScheduleStatus>("install_schedule"),
   uninstallSchedule: () => invoke<ScheduleStatus>("uninstall_schedule"),
