@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   api,
   errorMessage,
@@ -40,7 +41,12 @@ const reminderBusy = ref(false);
 const logs = ref<SignLogEntry[]>([]);
 const logsLoading = ref(false);
 const logsError = ref("");
+/// 版本号来自 package.json（构建时写进 App 元数据），界面不再硬编码。
+const version = ref("");
 const subpage = ref<"logs" | "about" | "privacy" | null>(null);
+/// 隐私政策是从哪进来的：手机上从「关于」进，桌面端直接从设置页进；
+/// 返回时要按原路退回，不能一律回到「关于」。
+const privacyFrom = ref<"about" | null>(null);
 
 function openLogs() {
   subpage.value = "logs";
@@ -54,6 +60,7 @@ function openAbout() {
 }
 
 function openPrivacy() {
+  privacyFrom.value = subpage.value === "about" ? "about" : null;
   subpage.value = "privacy";
   emit("subpage", true);
 }
@@ -64,7 +71,7 @@ function closeSubpage() {
 }
 
 function backSubpage() {
-  if (subpage.value === "privacy") {
+  if (subpage.value === "privacy" && privacyFrom.value === "about") {
     subpage.value = "about";
     return;
   }
@@ -165,7 +172,16 @@ onMounted(() => {
   void loadAutostart();
   void loadLogs();
   void syncReminderPending();
+  void loadVersion();
 });
+
+async function loadVersion() {
+  try {
+    version.value = await getVersion();
+  } catch {
+    version.value = "—";
+  }
+}
 
 function reminderParts() {
   const [hour, minute] = reminderTime.value.split(":").map((part) => Number(part));
@@ -296,7 +312,7 @@ function onReminderTimeChange(event: Event) {
           <div class="row">
             <div class="text">
               <strong>Free Eggs</strong>
-              <span>多供应商签到工具 · 0.1.0</span>
+              <span>多供应商签到工具 · {{ version }}</span>
             </div>
           </div>
         </div>
@@ -487,7 +503,7 @@ function onReminderTimeChange(event: Event) {
       <div class="row">
         <div class="text">
           <strong>版本</strong>
-          <span>0.1.0 · Tauri 2 + Vue 3</span>
+          <span>{{ version }} · Tauri 2 + Vue 3</span>
         </div>
       </div>
       <template v-if="!props.mobile">
@@ -528,7 +544,7 @@ function onReminderTimeChange(event: Event) {
     </button>
     </template>
     </template>
-    <footer v-if="!subpage" class="settings-foot">Free Eggs v0.1.0 · naozi</footer>
+    <footer v-if="!subpage" class="settings-foot">Free Eggs v{{ version }} · naozi</footer>
   </div>
 </template>
 

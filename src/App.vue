@@ -13,6 +13,7 @@ import {
   type TravelDepartResult,
 } from "./api";
 import AccountList from "./views/AccountList.vue";
+import CreditsPage from "./views/CreditsPage.vue";
 import AddAccount from "./views/AddAccount.vue";
 import SettingsPage from "./views/SettingsPage.vue";
 import StatsPage from "./views/StatsPage.vue";
@@ -23,13 +24,18 @@ const loading = ref(true);
 const error = ref("");
 const toast = ref("");
 const showAdd = ref(false);
+/// 桌面端没有 tabbar，积分明细页用这个开关在「签到列表 / 积分明细」之间切换。
+const desktopCredits = ref(false);
+/// iOS 数据页点供应商卡片进入的二级积分明细页；null 表示不在二级页。
+const creditsProvider = ref<string | null>(null);
 const travelAccount = ref<AccountView | null>(null);
 const settingsSub = ref(false);
-const activeTab = ref<"checkin" | "data" | "settings">("checkin");
+type TabId = "checkin" | "data" | "settings";
+const activeTab = ref<TabId>("checkin");
 const statsMounted = ref(false);
 const settingsMounted = ref(false);
 const tabIndex = computed(() => tabs.findIndex((tab) => tab.id === activeTab.value));
-const tabs: { id: "checkin" | "data" | "settings"; label: string }[] = [
+const tabs: { id: TabId; label: string }[] = [
   { id: "checkin", label: "签到" },
   { id: "data", label: "数据" },
   { id: "settings", label: "设置" },
@@ -277,10 +283,16 @@ async function claim(account: AccountView) {
   }
 }
 
-function selectTab(id: "checkin" | "data" | "settings") {
+function selectTab(id: TabId) {
   if (id === "data") statsMounted.value = true;
   if (id === "settings") settingsMounted.value = true;
+  // 切换主 tab 时退出积分明细二级页。
+  creditsProvider.value = null;
   activeTab.value = id;
+}
+
+function openProviderCredits(provider: string) {
+  creditsProvider.value = provider;
 }
 
 function openSettings() {
@@ -384,6 +396,22 @@ async function saveNote(uid: string, note: string | null) {
             <path d="M12 5v14M5 12h14" />
           </svg>
         </button>
+        <button v-if="!isIOS" class="gear" title="积分明细" aria-label="积分明细" @click="desktopCredits = true">
+          <svg
+            viewBox="0 0 24 24"
+            width="28"
+            height="28"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2v20" />
+            <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+          </svg>
+        </button>
         <button v-if="!isIOS" class="gear" title="设置" aria-label="设置" @click="openSettings">
           <svg
             viewBox="0 0 24 24"
@@ -409,7 +437,7 @@ async function saveNote(uid: string, note: string | null) {
       </div>
       <AccountList
         v-if="!loading"
-        v-show="!isIOS || activeTab === 'checkin'"
+        v-show="isIOS ? activeTab === 'checkin' : !desktopCredits"
         :accounts="accounts"
         :hide-add="isIOS"
         @add="openAdd()"
@@ -431,9 +459,20 @@ async function saveNote(uid: string, note: string | null) {
       />
       <StatsPage
         v-if="isIOS && statsMounted"
-        v-show="activeTab === 'data'"
+        v-show="activeTab === 'data' && !creditsProvider"
         :accounts="accounts"
         :statuses="statuses"
+        @open-provider="openProviderCredits"
+      />
+      <CreditsPage
+        v-if="isIOS && creditsProvider"
+        :provider="creditsProvider"
+        @close="creditsProvider = null"
+      />
+      <CreditsPage
+        v-if="!isIOS && desktopCredits"
+        desktop
+        @close="desktopCredits = false"
       />
       <SettingsPage
         v-if="isIOS && settingsMounted"
@@ -445,7 +484,7 @@ async function saveNote(uid: string, note: string | null) {
       />
     </main>
 
-    <nav v-if="isIOS && !showAdd && !settingsSub" class="tabbar" aria-label="主导航">
+    <nav v-if="isIOS && !showAdd && !settingsSub && !creditsProvider" class="tabbar" aria-label="主导航">
       <span
         class="tab-pill"
         :style="{ transform: `translateX(${tabIndex * 100}%)` }"
@@ -845,6 +884,12 @@ main {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: none;
+  }
+
+  /* 页面自身撑高、滚动交给 main：否则 flex 会把子项压到视口高度，
+     超出部分被裁掉而且滚不到（积分明细页列表就是这种情形）。 */
+  main > * {
+    flex-shrink: 0;
   }
 
   .with-tabbar {
